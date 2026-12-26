@@ -521,6 +521,7 @@ func handleUDPConn(packet C.PacketAdapter) {
 }
 
 func handleTCPConn(connCtx C.ConnContext) {
+	accepted := time.Now()
 	if !isHandle(connCtx.Metadata().Type) {
 		_ = connCtx.Conn().Close()
 		return
@@ -578,7 +579,10 @@ func handleTCPConn(connCtx C.ConnContext) {
 		return
 	}
 
-	flow, _ := rule.(*roxiFlow)
+	flow, adaptiveRoute := rule.(*roxiFlow)
+	if flow != nil {
+		flow.accepted = accepted
+	}
 	dialMetadata := metadata
 	if len(metadata.Host) > 0 {
 		if node, ok := resolver.DefaultHosts.Search(metadata.Host, false); ok {
@@ -603,7 +607,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 		}
 	}
 	if flow != nil && flow.direct {
-		remoteConn = flow.dialOnce(context.Background(), proxy, dialMetadata)
+		remoteConn = flow.dialPreferred(context.Background(), proxy, dialMetadata)
 		if remoteConn == nil {
 			proxy, rule, flow = flow.original, flow.Rule, nil
 		}
@@ -635,6 +639,9 @@ func handleTCPConn(connCtx C.ConnContext) {
 				defer peekMutex.Unlock()
 				peekBytes, _ = conn.Peek(conn.Buffered())
 				_, err = remoteConn.Write(peekBytes)
+				if err != nil && adaptiveRoute && len(peekBytes) > 0 {
+					err = fmt.Errorf("%w: %w", errRoxiFirstWrite, err)
+				}
 				if err != nil {
 					return
 				}
@@ -772,6 +779,9 @@ func getRules(metadata *C.Metadata) []C.Rule {
 }
 
 func shouldStopRetry(err error) bool {
+	if errors.Is(err, errRoxiFirstWrite) {
+		return true
+	}
 	if errors.Is(err, resolver.ErrIPNotFound) {
 		return true
 	}

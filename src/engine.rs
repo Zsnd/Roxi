@@ -29,7 +29,7 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const EXE_HASH: &str = "d577fab5e30a0daec56e2c4545145843d4e32afd8b2c45b9460933d54c83fa23";
+const EXE_HASH: &str = "c052c6a695131e665fe472a0542f2b42001282a795c2075885b17c214440a62f";
 const DLL_HASH: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 // Same target as v2rayN's default real connection test. Never use a URL
 // taken from an imported profile or an earlier version's settings.
@@ -218,7 +218,7 @@ impl Core {
             ensure!(self.alive(), "Mihomo 启动失败，请检查本地端口与配置");
             if self.process.owns_ports(self.port, self.ctl)? {
                 let version = self.get("/version").context("核心身份验证失败")?;
-                ensure!(version["version"] == "v1.19.36-roxi.2", "核心版本不匹配");
+                ensure!(version["version"] == "v1.19.36-roxi.3", "核心版本不匹配");
                 return Ok(());
             }
             sleep(Duration::from_millis(75));

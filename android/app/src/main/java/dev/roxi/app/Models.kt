@@ -56,7 +56,10 @@ sealed interface Cmd {
 
 // Apply the intent on the core thread's current list, never an old UI snapshot.
 internal fun List<Rule>.toggle(cmd:Cmd.EnableRule):List<Rule> {
-    val index=indexOfFirst{it.copy(enabled=cmd.rule.enabled)==cmd.rule}
+    val index=indexOfFirst{it===cmd.rule}.takeIf{it>=0}
+        ?:indexOf(cmd.rule).takeIf{it>=0}
+        ?:indices.singleOrNull{get(it).copy(enabled=cmd.rule.enabled)==cmd.rule}
+        ?:-1
     checkUser(index>=0,"规则已变更")
     return toMutableList().also{it[index]=it[index].copy(enabled=cmd.enabled)}
 }
@@ -65,7 +68,7 @@ internal fun List<Rule>.edit(cmd:Cmd.EditRule):List<Rule> = toMutableList().appl
     if(cmd.original==null){
         add(requireNotNull(cmd.replacement))
     }else{
-        val index=indexOf(cmd.original)
+        val index=indexOfFirst{it===cmd.original}.takeIf{it>=0}?:indexOf(cmd.original)
         checkUser(index>=0,"规则已变更")
         if(cmd.replacement==null)removeAt(index) else set(index,cmd.replacement)
     }

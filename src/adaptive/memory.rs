@@ -3,6 +3,93 @@ use super::*;
 const LEGACY_MAX_MS: i64 = 7 * 86_400_000;
 const MAX_SAVED: usize = 64;
 
+// This is a bounded, network-session-local negative cache. In contrast with
+// direct seeds these records never grant access and never go to the core.
+// They survive discovery slot eviction, but not a node/network change.
+const MAX_BACKOFFS: usize = 4 * MAX_TARGETS;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Cause {
+    Inconclusive,
+    Address,
+    Dns,
+    Dial,
+    ProxyFaster,
+}
+
+impl Cause {
+    pub(super) fn failure(reason: &str) -> Self {
+        match reason {
+            "address" => Self::Address,
+            "dns" => Self::Dns,
+            _ => Self::Dial,
+        }
+    }
+
+    fn delay(self, strikes: u8) -> Duration {
+        let (base, cap) = match self {
+            Self::Inconclusive | Self::Address => (30, 300),
+            Self::Dns => (60, 300),
+            Self::Dial => (300, 14_400),
+            Self::ProxyFaster => (3600, 14_400),
+        };
+        Duration::from_secs((base << strikes.min(6)).min(cap))
+    }
+}
+
+struct Backoff {
+    target: Target,
+    cause: Cause,
+    strikes: u8,
+    until: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Backoffs(VecDeque<Backoff>);
+
+impl Backoffs {
+    pub(super) fn deadline(&self, target: &Target, now: Instant) -> Option<Instant> {
+        self.0
+            .iter()
+            .find(|b| &b.target == target && b.until > now)
+            .map(|b| b.until)
+    }
+
+    pub(super) fn clear(&mut self, target: &Target) {
+        self.0.retain(|b| &b.target != target);
+    }
+
+    pub(super) fn record(&mut self, target: &Target, now: Instant, cause: Cause) -> Instant {
+        let mut strikes = 0;
+        if let Some(index) = self.0.iter().position(|b| &b.target == target) {
+            let previous = &self.0[index];
+            // A failure can outlive a slot. Never extend its cooldown just
+            // because another copy of the same withdrawal has arrived.
+            if previous.until > now {
+                return previous.until;
+            }
+            if previous.cause == cause && now.duration_since(previous.until) < HISTORY {
+                strikes = previous.strikes.saturating_add(1);
+            }
+            self.0.remove(index);
+        }
+        if self.0.len() >= MAX_BACKOFFS {
+            // Prefer expiring stale history over an active proxy preference.
+            if let Some((index, _)) = self.0.iter().enumerate().min_by_key(|(_, b)| b.until) {
+                self.0.remove(index);
+            }
+        }
+        let until = now + cause.delay(strikes);
+        self.0.push_back(Backoff {
+            target: target.clone(),
+            cause,
+            strikes,
+            until,
+        });
+        until
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Memory {

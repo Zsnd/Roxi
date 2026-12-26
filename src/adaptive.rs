@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 mod memory;
 pub use memory::Memory;
-use memory::Remembered;
+use memory::{Backoffs, Cause, Remembered};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Target {
@@ -280,7 +280,10 @@ struct Window {
 // A group of overlapping flows can supply at most one observation. In
 // particular an eight-way download is never eight successful trials.
 pub fn assess(samples: &[Delivery]) -> Comparison {
-    let mut ordered = Vec::new();
+    // Keep the small-page, body and sustained-transfer histories separate.
+    // Prefer paired downloads when both exits have supplied them. A one-sided
+    // download cannot erase the only comparison available for a web page.
+    let mut streams: [Vec<&Delivery>; 3] = Default::default();
     let mut seen = HashSet::new();
     for s in samples {
         if (s.t4_ms > 0 || s.t64_ms > 0 || s.t512_ms > 0 || s.bps > 0 || s.stalled)
@@ -289,17 +292,34 @@ pub fn assess(samples: &[Delivery]) -> Comparison {
             && seen.insert(&s.id)
             && matches!(s.exit.as_str(), "HY2" | "DIRECT")
         {
-            ordered.push(s)
+            let class = if s.bps > 0 {
+                0
+            } else if s.t64_ms > 0 || s.t512_ms > 0 {
+                1
+            } else {
+                2
+            };
+            streams[class].push(s)
         }
     }
-    // A stream below 64 KiB cannot establish or reverse a larger transfer's
-    // lead. Compare page samples only when no larger phase was measured.
-    if ordered
-        .iter()
-        .any(|s| s.t64_ms > 0 || s.t512_ms > 0 || s.bps > 0)
-    {
-        ordered.retain(|s| s.t64_ms > 0 || s.t512_ms > 0 || s.bps > 0 || s.stalled);
+    let mut fallback = Comparison::default();
+    for group in streams {
+        if group.is_empty() {
+            continue;
+        }
+        let result = compare_group(group);
+        if result.direct_n > 0 && result.proxy_n > 0 {
+            return result;
+        }
+        // Prefer a usable proxy baseline to a direct-only display sample.
+        if fallback.proxy_n == 0 && (result.proxy_n > 0 || fallback.direct_n == 0) {
+            fallback = result;
+        }
     }
+    fallback
+}
+
+fn compare_group(mut ordered: Vec<&Delivery>) -> Comparison {
     ordered.sort_by_key(|s| s.start_ms);
     let mut windows: Vec<Window> = Vec::new();
     for s in ordered {
@@ -460,6 +480,12 @@ struct State {
     #[serde(default)]
     check_bps: u64,
     #[serde(default)]
+    slow_ms: u64,
+    #[serde(default)]
+    check_ms: u64,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
     slot: u64,
     #[serde(default)]
     trial_id: u64,
@@ -477,6 +503,29 @@ struct State {
     remaining: usize,
     failed: bool,
 }
+
+impl State {
+    fn checking(&self) -> bool {
+        self.mode == Mode::Direct
+            && ((self.slow_bps > 0 && self.check_bps == 0)
+                || (self.slow_ms > 0 && self.check_ms == 0))
+    }
+
+    fn proxy_won_recheck(&self) -> bool {
+        // Go arms a bounded comparison after an absolute or relative drop.
+        // Only paired metrics count. A slowdown alone never changes an exit.
+        if self.slow_ms > 0 && self.slow_bps == 0 && self.check_bps == 0 {
+            return self.check_ms > 0
+                && self.check_ms <= self.slow_ms / 2
+                && self.slow_ms - self.check_ms >= 100;
+        }
+        self.slow_ms == 0
+            && self.check_ms == 0
+            && self.slow_bps > 0
+            && self.slow_bps <= self.check_bps / 2
+            && self.check_bps - self.slow_bps >= 128 * 1024
+    }
+}
 #[derive(Default, Clone, Deserialize)]
 pub struct Report {
     pub generation: u64,
@@ -490,6 +539,7 @@ pub struct Job {
     pub id: String,
     pub generation: u64,
     slot: u64,
+    issue: u64,
 }
 #[derive(Clone, Debug)]
 pub struct View {
@@ -577,8 +627,7 @@ impl Entry {
         let cooling = self.cooldown.is_some_and(|t| now < t);
         let c = &self.comparison;
         let advice = if self.mode != Mode::Trial
-            && self.ready(now)
-            && (!cooling || c.advice == Advice::Proxy)
+            && ((!cooling && self.ready(now)) || (cooling && c.advice == Advice::Proxy))
         {
             c.advice
         } else {
@@ -612,17 +661,29 @@ impl Entry {
         }
         self.remaining = if mode == Mode::Trial { 3 } else { 0 };
     }
-    fn retire(&mut self, now: Instant) {
+    fn retire(&mut self, now: Instant, backoffs: &mut Backoffs, cause: Cause) {
         self.mode = Mode::Observe;
         self.passive = false;
         self.remaining = 0;
-        self.cooldown = Some(now + HISTORY);
+        self.trial_start = 0;
+        self.rechecking = false;
+        // Backoff can now be shorter than the sample horizon. An expired
+        // timer cannot grant another trial from the old pin or TLS evidence.
+        self.pairs.clear();
+        self.cooldown = Some(backoffs.record(&self.target, now, cause));
     }
-    fn advance(&mut self, st: &State, now: Instant, blocked: bool) -> bool {
-        self.rechecking = st.mode == Mode::Direct && st.slow_bps != 0 && st.check_bps == 0;
+    fn advance(
+        &mut self,
+        st: &State,
+        now: Instant,
+        blocked: bool,
+        backoffs: &mut Backoffs,
+    ) -> bool {
+        self.rechecking = st.checking();
         self.remaining = st.remaining;
         let ready = !blocked && self.ready(now);
         let c = &self.comparison;
+        let family_changed = c.proxy_n > 0 && self.family != c.family;
         match self.mode {
             Mode::Observe => {
                 if st.mode == Mode::Observe
@@ -645,44 +706,35 @@ impl Entry {
                 }
             }
             Mode::Trial => {
-                if !ready
-                    || st.failed
-                    || (c.proxy_n > 0 && self.family != c.family)
-                    || c.advice == Advice::Proxy
-                {
-                    self.retire(now);
-                    return true;
-                }
-                if c.advice == Advice::Direct {
+                if !st.failed && ready && !family_changed && c.advice == Advice::Direct {
                     self.activate(Mode::Direct);
-                    return true;
-                }
-                if st.mode == Mode::Observe {
-                    self.retire(now);
+                    backoffs.clear(&self.target);
                     return true;
                 }
             }
-            Mode::Direct => {
-                // A limited real proxy transfer can supply the missing comparison
-                // after a restart. Require a material gain as well as a ratio.
-                let recovered_by_proxy = st.slow_bps > 0
-                    && st.slow_bps <= 256 * 1024
-                    && st.check_bps >= st.slow_bps * 2
-                    && st.check_bps >= st.slow_bps + 128 * 1024;
-                // A pause in probing unrelated websites cannot revoke a
-                // working choice. Current rules and the pin still gate use.
-                if st.failed
-                    || st.mode != Mode::Direct
-                    || recovered_by_proxy
-                    || c.advice == Advice::Proxy
-                    || (c.proxy_n > 0 && self.family != c.family)
-                {
-                    self.retire(now);
-                    return true;
-                }
-            }
+            // A pause in probing unrelated sites cannot revoke a working
+            // direct path. The core still validates the address every time.
+            Mode::Direct => {}
         }
-        false
+        if self.mode == Mode::Observe {
+            return false;
+        }
+        let cause = if st.failed {
+            Cause::failure(&st.reason)
+        } else if family_changed {
+            Cause::Address
+        } else if c.advice == Advice::Proxy || (self.mode == Mode::Direct && st.proxy_won_recheck())
+        {
+            Cause::ProxyFaster
+        } else if (self.mode == Mode::Trial && (!ready || st.mode == Mode::Observe))
+            || (self.mode == Mode::Direct && st.mode != Mode::Direct)
+        {
+            Cause::Inconclusive
+        } else {
+            return false;
+        };
+        self.retire(now, backoffs, cause);
+        true
     }
 }
 
@@ -694,6 +746,7 @@ pub struct Lab {
     blocked_until: Option<Instant>,
     next_probe: Option<Instant>,
     saved: Remembered,
+    backoffs: Backoffs,
 }
 
 impl Lab {
@@ -761,6 +814,7 @@ impl Lab {
         Some(Job {
             target: e.target.clone(),
             slot: e.slot,
+            issue: e.issue,
             id: e.connection_id.clone(),
             generation: self.generation,
         })
@@ -769,11 +823,13 @@ impl Lab {
         if job.generation != self.generation || pair.generation != job.generation {
             return;
         }
-        let Some(e) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.slot == job.slot && e.target == job.target)
-        else {
+        let Some(e) = self.entries.iter_mut().find(|e| {
+            e.slot == job.slot
+                && e.target == job.target
+                && e.issue == job.issue
+                && e.mode == Mode::Observe
+                && e.last_id == job.id
+        }) else {
             return;
         };
         if pair.direct.status == Status::Passive && pair.hy2.status == Status::Passive {
@@ -828,6 +884,17 @@ impl Lab {
         let blocked = self.blocked_until.is_some_and(|t| now < t);
         self.saved.observed();
         for target in &r.revoked {
+            // Withdrawals can be replayed and can outlive the failed slot.
+            // Use the saved row as a one-shot receipt, preferring an active
+            // slot's explicit reason over a generic address revalidation.
+            if self.saved.find(target).is_some()
+                && !r
+                    .states
+                    .iter()
+                    .any(|s| s.failed && s.host == target.host && s.process == target.process)
+            {
+                self.backoffs.record(target, now, Cause::Address);
+            }
             self.saved.remove(target);
         }
         let mut changed = false;
@@ -844,6 +911,7 @@ impl Lab {
                         continue;
                     };
                     let mut e = Entry::new(target, st.slot, now);
+                    e.cooldown = self.backoffs.deadline(&e.target, now);
                     e.issue = st.trial_id;
                     if let Some(m) = self.saved.find(&e.target) {
                         if st.mode == Mode::Direct && st.pin == m.pin && st.family == m.family {
@@ -858,7 +926,7 @@ impl Lab {
                     // A withdrawal may have raced the first report for a
                     // restored slot. Never accept a grant that wasn't saved.
                     if st.failed || (st.mode == Mode::Direct && e.mode != Mode::Direct) {
-                        e.retire(now);
+                        e.retire(now, &mut self.backoffs, Cause::failure(&st.reason));
                         changed |= st.mode == Mode::Direct;
                     }
                     e
@@ -882,7 +950,7 @@ impl Lab {
                 .collect::<Vec<_>>();
             e.comparison = assess(&samples);
             let old = e.mode;
-            changed |= e.advance(&st, now, blocked);
+            changed |= e.advance(&st, now, blocked, &mut self.backoffs);
             if old == Mode::Trial && e.mode == Mode::Direct {
                 self.saved.save(
                     Memory {

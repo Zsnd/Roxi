@@ -1,7 +1,7 @@
 # Mihomo for Roxi
 
 Roxi uses a modified build of [MetaCubeX/mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36).
-The changes in `v1.19.36-roxi.2` are dated 2026-12-26. The upstream [license](LICENSE) applies.
+The changes in `v1.19.36-roxi.3` are dated 2026-12-26. The upstream [license](LICENSE) applies.
 
 ## Changes
 
@@ -22,9 +22,15 @@ The changes in `v1.19.36-roxi.2` are dated 2026-12-26. The upstream [license](LI
   128 observation slots. The controller scopes them to a network and node.
   Address changes and repeated failures invalidate direct choices. The core
   returns pending withdrawals to the controller when a session closes.
-- `tunnel/roxi_recheck.go` can use a single future connection to compare HY2
-  performance after sustained slow downloads. It never replays requests,
-  launches background downloads or moves existing connections.
+- `tunnel/roxi_budget.go` bounds address checks and direct setup together.
+  A slow attempt can prewarm the HY2 session without sending a target or
+  application data. A failed initial application write is never replayed.
+- `tunnel/statistic/roxi_delivery.go` includes setup in early response times,
+  and restarts throughput sampling after an idle gap.
+- `tunnel/roxi_health.go` and `tunnel/roxi_recheck.go` compare sustained
+  delivery and response degradation on future natural connections. A short
+  response can be retried after 15 seconds with at most three opportunities
+  in ten minutes. Existing connections stay on their original routes.
 
 ## Build from source
 
@@ -49,7 +55,7 @@ go test -tags with_gvisor -trimpath -mod=readonly ./tunnel/statistic
 go test -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route -run '^TestRoxi'
 $env:ROXI_DOWNLOAD_TEST='1'
 go test -v -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel -run '^TestRoxiDownload$'
-go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.2 -w -s -buildid=' -o mihomo.exe .
+go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.3 -w -s -buildid=' -o mihomo.exe .
 ```
 
 For a new revision, recheck the Hysteria 2 lazy first-write contract and rerun

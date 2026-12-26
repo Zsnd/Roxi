@@ -11,7 +11,7 @@
   <a href="docs/DEVELOPMENT.md">构建与测试</a> ·
   <a href="docs/FEATURES.md">功能清单</a> ·
   <a href="docs/ADAPTIVE_EVIDENCE.md">自适应分流</a> ·
-  <a href="android/README.md">Android 0.5.2 测试版</a>
+  <a href="android/README.md">Android 0.6.0 测试版</a>
 </p>
 
 Roxi 用 Rust 实现桌面界面和会话管理，网络转发由独立的 [Mihomo 内核](core/README.md)完成。导入单个 Hysteria 2 节点后，可以在首页启停代理、切换系统代理与 TUN，并查看代理和直连各自的流量。
