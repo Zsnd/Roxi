@@ -18,6 +18,7 @@ type RoxiSeed struct {
 type roxiPreference struct {
 	RoxiSeed
 	retry         time.Time
+	attempts      [3]time.Time
 	order         uint64
 	slot, trialID uint64
 }
@@ -72,7 +73,7 @@ func restoreRoxi(k roxiKey, e *roxiEntry, now time.Time, family string) {
 	}
 	e.pin, e.pinFamily = pin, family
 	e.set(RoxiChoice{Mode: "direct", Family: family, TrialID: 1}, now)
-	e.check.retry = s.retry
+	e.check.retry, e.check.attempts = s.retry, s.attempts
 	s.slot, s.trialID = e.slot, e.id
 	rx.seeds[k] = s
 	if s.ExpiresMs != 0 {

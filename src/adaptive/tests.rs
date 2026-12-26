@@ -912,3 +912,224 @@ fn unknown_direct_slot_receives_a_withdrawal() {
     assert!(a.observe(r, Instant::now(), 1));
     assert_eq!(a.choices()[0].mode, Mode::Observe);
 }
+
+#[test]
+fn mixed_page_body_and_download_use_independent_evidence() {
+    let mut large = series(8_000_000, 800_000);
+    // A later subresource from this domain must not mask a real download.
+    large.push(observation(15_000, "HY2", 0));
+    large.push(observation(17_000, "DIRECT", 0));
+    let measured = assess(&large);
+    assert_eq!(measured.stage, Stage::Download);
+    assert_eq!(measured.advice, Advice::Direct);
+
+    // A single unpaired download cannot make a page comparison impossible.
+    let mut mixed = vec![observation(17_000, "HY2", 9_000_000)];
+    for mut page in series(0, 0) {
+        page.t512_ms = 0;
+        page.t64_ms = 0;
+        page.t4_ms = if page.exit == "DIRECT" { 950 } else { 300 };
+        mixed.push(page);
+    }
+    let measured = assess(&mixed);
+    assert_eq!(measured.stage, Stage::Page);
+    assert_eq!(measured.advice, Advice::Proxy);
+}
+
+#[test]
+fn natural_recheck_compares_only_a_clear_win_in_the_same_metric() {
+    for (slow_bps, check_bps, slow_ms, check_ms, retire, checking) in [
+        (1_048_576, 15_728_640, 0, 0, true, false),
+        (1_048_576, 1_500_000, 0, 0, false, false),
+        (0, 0, 950, 300, true, false),
+        (0, 0, 950, 520, false, false),
+        (0, 0, 100, 35, false, false),
+        (0, 0, 950, 0, false, true),
+        (0, 0, 0, 0, false, false),
+    ] {
+        let mut lab = Lab::default();
+        lab.begin();
+        lab.restore(vec![memory()], 100);
+        let now = Instant::now();
+        let report: Report = serde_json::from_value(serde_json::json!({
+            "generation":lab.generation, "samples":[],
+            "states":[{"slot":1,"host":memory().host,"process":memory().process,
+                "mode":"direct","pin":"8.8.8.8","family":"unknown","remaining":0,"failed":false,
+                "slowBps":slow_bps,"checkBps":check_bps,"slowMs":slow_ms,"checkMs":check_ms}]
+        }))
+        .unwrap();
+        assert_eq!(lab.observe(report, now, 1000), retire);
+        assert_eq!(lab.memories().is_empty(), retire);
+        assert_eq!(lab.views(now)[0].rechecking, checking);
+    }
+}
+
+#[test]
+fn proxy_preference_survives_slot_churn_and_expires_on_the_same_network() {
+    let at = Instant::now();
+    let mut lab = Lab::default();
+    lab.begin();
+    let mut r = discovered();
+    r.samples = series(800_000, 8_000_000)[..3].to_vec();
+    lab.observe(r.clone(), at, 14_000);
+    let job = lab.schedule(at).unwrap();
+    lab.finish(&job, pairs(75, 150)[0], at);
+    assert!(lab.observe(r.clone(), at, 14_000));
+    r.samples = series(800_000, 8_000_000);
+    assert!(lab.observe(r.clone(), at, 14_000));
+    assert!(lab.views(at)[0].cooling);
+    assert!(lab.memories().is_empty());
+
+    // The core can evict this slot and later allocate a different ID.
+    lab.observe(
+        Report {
+            generation: 1,
+            ..Default::default()
+        },
+        at,
+        14_000,
+    );
+    r.samples.clear();
+    r.states[0].slot = 12;
+    let later = at + Duration::from_secs(1900);
+    lab.observe(r.clone(), later, 1_914_000);
+    assert!(lab.views(later)[0].cooling);
+    assert!(lab.schedule(later).is_none());
+    assert!(lab.choices().is_empty());
+    r.states[0].connection_id = "new".into();
+    let next = at + Duration::from_secs(3601);
+    lab.observe(r, next, 3_615_000);
+    assert!(lab.schedule(next).is_some());
+}
+
+#[test]
+fn retries_distinguish_dns_address_dial_and_insufficient_evidence() {
+    for (reason, seconds) in [("address", 30), ("dns", 60), ("dial", 300), ("", 30)] {
+        let now = Instant::now();
+        let mut lab = Lab::default();
+        lab.begin();
+        let mut r = discovered();
+        r.samples.push(observation(2000, "HY2", 800_000));
+        lab.observe(r.clone(), now, 4000);
+        let job = lab.schedule(now).unwrap();
+        lab.finish(&job, pairs(70, 170)[0], now);
+        assert!(lab.observe(r.clone(), now, 4000));
+        r.states[0] = serde_json::from_value(serde_json::json!({
+            "slot":11,"host":item().host,"process":item().process,
+            "connectionId":"two","mode":"observe","remaining":0,"failed":!reason.is_empty(),
+            "reason":reason
+        }))
+        .unwrap();
+        assert!(lab.observe(r.clone(), now, 4000));
+        assert!(lab.views(now + Duration::from_secs(seconds - 1))[0].cooling);
+        let next = now + Duration::from_secs(seconds);
+        assert!(!lab.views(next)[0].cooling, "{reason}");
+        // No authorization from obsolete TLS or trial evidence after expiry.
+        r.states[0].connection_id = "three".into();
+        assert!(!lab.observe(r, next, 4000));
+        assert!(lab.schedule(next).is_some());
+    }
+}
+
+#[test]
+fn cooldown_cache_is_bounded_scoped_and_does_not_renew_from_replays() {
+    let mut lab = Lab::default();
+    lab.begin();
+    let at = Instant::now();
+    let t = candidate(Policy::Rule, &item()).unwrap();
+    let mut now = at;
+    for expected in [300, 600, 1200, 2400, 4800, 9600, 14400, 14400] {
+        let until = lab.backoffs.record(&t, now, Cause::Dial);
+        assert_eq!(until.duration_since(now), Duration::from_secs(expected));
+        assert_eq!(
+            lab.backoffs
+                .record(&t, now + Duration::from_secs(1), Cause::Dial),
+            until
+        );
+        now = until;
+    }
+    for i in 0..640 {
+        let other = Target {
+            host: format!("h{i}.example.com"),
+            process: "browser.exe".into(),
+        };
+        lab.backoffs.record(&other, now, Cause::Address);
+    }
+    let mut original = t.clone();
+    original.process = "browser.exe".into();
+    original.host = "h0.example.com".into();
+    assert_eq!(lab.backoffs.deadline(&original, now), None);
+    let end = lab.backoffs.record(&t, now, Cause::ProxyFaster);
+    for i in 0..640 {
+        let other = Target {
+            host: format!("s{i}.example.com"),
+            process: "browser.exe".into(),
+        };
+        lab.backoffs.record(&other, now, Cause::Address);
+    }
+    assert_eq!(lab.backoffs.deadline(&t, now), Some(end));
+    assert_eq!(
+        lab.backoffs.deadline(
+            &Target {
+                process: "other.exe".into(),
+                ..t.clone()
+            },
+            now
+        ),
+        None
+    );
+    assert!(lab.seeds().is_empty());
+    lab.begin();
+    assert_eq!(lab.backoffs.deadline(&t, now), None);
+}
+
+#[test]
+fn old_handshake_does_not_revive_a_retired_trial_after_backoff() {
+    let mut lab = Lab::default();
+    lab.begin();
+    let at = Instant::now();
+    let mut r = discovered();
+    lab.observe(r.clone(), at, 14_000);
+    let job = lab.schedule(at).unwrap();
+    let pair = pairs(70, 150)[0];
+    lab.finish(&job, pair, at);
+    let now = at + Duration::from_secs(31);
+    r.states[0].connection_id = "another".into();
+    lab.observe(r.clone(), now, 45_000);
+    let delayed = lab.schedule(now).unwrap();
+    r.samples.push(observation(41_000, "HY2", 7_000_000));
+    assert!(lab.observe(r.clone(), now, 45_000));
+    assert_eq!(lab.views(now)[0].mode, Mode::Trial);
+    assert!(lab.observe(r.clone(), now, 45_000));
+    assert!(lab.views(now)[0].cooling);
+    lab.finish(&delayed, pair, now + Duration::from_secs(1));
+    let later = now + Duration::from_secs(31);
+    assert!(!lab.observe(r, later, 76_000));
+    assert_eq!(lab.views(later)[0].mode, Mode::Observe);
+}
+
+#[test]
+fn withdrawal_after_eviction_suppresses_same_target_without_recording_proxy_win() {
+    let mut lab = Lab::default();
+    lab.begin();
+    lab.restore(vec![memory()], 0);
+    let now = Instant::now();
+    let mut r = discovered();
+    r.revoked.push(candidate(Policy::Rule, &item()).unwrap());
+    lab.observe(
+        Report {
+            generation: 1,
+            revoked: r.revoked.clone(),
+            ..Default::default()
+        },
+        now,
+        100,
+    );
+    assert!(lab.memories().is_empty());
+    lab.observe(r.clone(), now, 200);
+    assert!(lab.views(now)[0].cooling);
+    assert!(lab.schedule(now).is_none());
+    let later = now + Duration::from_secs(31);
+    lab.observe(r, later, 31_100);
+    assert!(lab.schedule(later).is_some());
+}

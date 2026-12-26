@@ -61,7 +61,7 @@ func TestRoxiLongTermTransientDNS(t *testing.T) {
 				cancel()
 				fail(ctx)
 				fail(context.Background())
-				if state := RoxiSnapshot().States[0]; state.Mode != "observe" || !state.Failed {
+				if state := RoxiSnapshot().States[0]; state.Mode != "observe" || !state.Failed || state.Reason != "dns" {
 					t.Fatal("repeated failure kept direct", state)
 				}
 				flowMatch(t, m, "HY2").release()

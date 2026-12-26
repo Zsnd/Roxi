@@ -35,6 +35,9 @@ type roxiKey struct{ host, process string }
 
 type roxiEntry struct {
 	check     roxiRecheck
+	health    [4]roxiBaseline
+	reason    string
+	setup     time.Duration
 	slot      uint64
 	nodeIP    netip.Addr
 	lastSeen  time.Time
@@ -70,6 +73,9 @@ type roxiSample struct {
 }
 
 type roxiState struct {
+	SlowMs       uint64 `json:"slowMs,omitempty"`
+	CheckMs      uint64 `json:"checkMs,omitempty"`
+	Reason       string `json:"reason,omitempty"`
 	SlowBPS      uint64 `json:"slowBps,omitempty"`
 	CheckBPS     uint64 `json:"checkBps,omitempty"`
 	Slot         uint64 `json:"slot"`
@@ -225,6 +231,8 @@ func (e *roxiEntry) set(c RoxiChoice, now time.Time) {
 	e.dialCtx, e.stopDial = context.WithCancel(e.ctx)
 	e.pending = nil
 	e.check = roxiRecheck{}
+	e.health = [4]roxiBaseline{}
+	e.reason = ""
 	e.failed = false
 	e.issued, e.mode, e.id, e.family = c.Mode, c.Mode, c.TrialID, c.Family
 	e.remaining, e.failures = 0, 0
@@ -404,9 +412,16 @@ func RoxiSnapshot() roxiSnapshot {
 			dropRoxi(k)
 			continue
 		}
-		state := roxiState{Slot: e.slot, Host: k.host, Process: k.process, Mode: e.mode, Remaining: e.remaining, Failed: e.failed, TrialID: e.id}
+		state := roxiState{Reason: e.reason, Slot: e.slot, Host: k.host, Process: k.process, Mode: e.mode, Remaining: e.remaining, Failed: e.failed, TrialID: e.id}
 		if e.mode == "direct" && now.Before(e.check.until) {
-			state.SlowBPS, state.CheckBPS = e.check.slow, e.check.proxy
+			if e.check.candidate != 0 {
+				e.check.settleIdle(now)
+			}
+			if e.check.page {
+				state.SlowMs, state.CheckMs = e.check.slow, e.check.proxy
+			} else {
+				state.SlowBPS, state.CheckBPS = e.check.slow, e.check.proxy
+			}
 		}
 		if e.pin.IsValid() {
 			state.Pin, state.Family = e.pin.String(), e.pinFamily
@@ -719,6 +734,7 @@ func BindRoxiProbeResult(gen uint64, info *statistic.TrackerInfo, grant context.
 	e.pin, e.pinFamily = ip, family
 	e.activeID = info.UUID.String()
 	if changed {
+		e.setup = 0
 		e.stopDial()
 		e.mode, e.remaining = "observe", 0
 		discardRoxiSamples(k)
@@ -728,6 +744,10 @@ func BindRoxiProbeResult(gen uint64, info *statistic.TrackerInfo, grant context.
 
 type roxiFlow struct {
 	C.Rule
+	accepted      time.Time
+	budget        time.Duration
+	liveWindows   bool
+	overlap       bool
 	comparison    time.Time
 	original      C.Proxy
 	key           roxiKey
@@ -738,6 +758,10 @@ type roxiFlow struct {
 	pin           netip.Addr
 	grant         context.Context
 }
+
+// Start the user-facing timer when the application stream reached the core.
+// Throughput windows keep their own post-setup clock.
+func (f *roxiFlow) RoxiStarted() time.Time { return f.accepted }
 
 func (f *roxiFlow) Payload() string {
 	if f.direct {
@@ -760,6 +784,8 @@ func (e *roxiEntry) invalidatePin(k roxiKey) {
 	e.pending, e.recent = nil, nil
 	e.pin, e.pinFamily = netip.Addr{}, ""
 	e.activeID = ""
+	e.reason = "address"
+	e.setup = 0
 	e.mode, e.remaining, e.failed = "observe", 0, true
 	discardRoxiSamples(k)
 }
@@ -791,7 +817,7 @@ func selectRoxi(m *C.Metadata, r C.Rule, base C.Proxy) (C.Proxy, *roxiFlow) {
 		}
 	}
 	e.expire(now)
-	f := &roxiFlow{Rule: r, original: base, key: k, entry: e, family: family, id: e.id, pin: e.pin, grant: e.dialCtx}
+	f := &roxiFlow{overlap: e.open > 1, Rule: r, original: base, key: k, entry: e, family: family, id: e.id, pin: e.pin, grant: e.dialCtx}
 	if family == e.family && e.pin.IsValid() && e.pinFamily == family && (!m.DstIP.IsValid() || m.DstIP.Unmap() == e.pin) {
 		if e.mode == "trial" && !e.inFlight && e.remaining > 0 {
 			e.remaining--
@@ -801,14 +827,14 @@ func selectRoxi(m *C.Metadata, r C.Rule, base C.Proxy) (C.Proxy, *roxiFlow) {
 			f.comparison = e.check.use(now)
 			f.direct = f.comparison.IsZero()
 			if !f.direct {
-				if s, ok := rx.seeds[k]; ok {
-					s.retry = e.check.retry
-					rx.seeds[k] = s
-				}
+				f.keepRetry()
 			}
 		}
 	}
 	if f.direct {
+		if e.slot != 0 {
+			f.budget = roxiSetupBudget(f.trial, e.failures, e.setup)
+		}
 		return proxies["DIRECT"], f
 	}
 	return base, f
@@ -880,13 +906,20 @@ func (f *roxiFlow) dialTarget(ctx context.Context, m *C.Metadata) (target *C.Met
 // Open one TCP stream without writing user data. A failed or withdrawn
 // attempt can safely fall back to the normal HY2 dial path.
 func (f *roxiFlow) dialOnce(ctx context.Context, p C.Proxy, m *C.Metadata) C.Conn {
-	target, transient := f.dialTarget(ctx, m)
+	started := time.Now()
+	attempt := ctx
+	if f.budget > 0 {
+		var cancel context.CancelFunc
+		attempt, cancel = context.WithTimeout(ctx, f.budget)
+		defer cancel()
+	}
+	target, transient := f.dialTarget(attempt, m)
 	if target == nil {
 		// A remembered destination must be confirmed before every use.
 		// A cancellation is not a network failure.
 		if f.grant.Err() == nil && ctx.Err() == nil {
 			if transient || f.entry.slot == 0 {
-				f.recordResult(false)
+				f.recordOutcome(false, "dns")
 			} else {
 				rx.Lock()
 				if e := rx.entries[f.key]; e == f.entry && e.id == f.id && e.pin == f.pin && f.grant.Err() == nil {
@@ -897,7 +930,7 @@ func (f *roxiFlow) dialOnce(ctx context.Context, p C.Proxy, m *C.Metadata) C.Con
 		}
 		return nil
 	}
-	dial, cancel := context.WithTimeout(ctx, 4*time.Second)
+	dial, cancel := context.WithTimeout(attempt, 4*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(f.grant, cancel)
 	defer stop()
@@ -907,6 +940,9 @@ func (f *roxiFlow) dialOnce(ctx context.Context, p C.Proxy, m *C.Metadata) C.Con
 	conn, err := p.DialContext(dial, target)
 	if f.grant.Err() == nil {
 		if err == nil && conn != nil && dial.Err() == nil {
+			if f.budget > 0 {
+				f.noteSetup(time.Since(started))
+			}
 			return &roxiReply{Conn: conn, flow: f}
 		}
 		if ctx.Err() == nil {
@@ -995,6 +1031,10 @@ func (c *roxiReply) Close() error {
 }
 
 func (f *roxiFlow) recordResult(success bool) {
+	f.recordOutcome(success, "dial")
+}
+
+func (f *roxiFlow) recordOutcome(success bool, reason string) {
 	if !f.direct {
 		return
 	}
@@ -1010,6 +1050,7 @@ func (f *roxiFlow) recordResult(success bool) {
 	}
 	e.failures++
 	if e.failures >= 2 {
+		e.reason = reason
 		withdrawRoxi(f.key)
 		e.failed = true
 		e.stopDial()
@@ -1026,6 +1067,10 @@ func (f *roxiFlow) release() {
 	defer rx.Unlock()
 	e := f.entry
 	if e.slot != 0 {
+		if !f.comparison.IsZero() && f.currentDirectGrant() && f.entry.check.until == f.comparison {
+			f.entry.check.inconclusive(time.Now())
+			f.keepRetry()
+		}
 		e.open--
 		e.lastSeen = time.Now()
 		// Multiple short flows often finish in the same Windows clock tick.
@@ -1044,7 +1089,7 @@ func (f *roxiFlow) release() {
 func (f *roxiFlow) ReportRoxi(s statistic.RoxiDelivery) {
 	// A short request can trigger a TLS comparison via its tracker, but
 	// must not evict download evidence from the bounded sample window.
-	if f.entry.slot != 0 && s.T4Ms == 0 && s.T64Ms == 0 && s.T512Ms == 0 && s.BPS == 0 && !s.Stalled {
+	if f.comparison.IsZero() && f.entry.slot != 0 && s.T4Ms == 0 && s.T64Ms == 0 && s.T512Ms == 0 && s.BPS == 0 && !s.Stalled {
 		return
 	}
 	rx.Lock()

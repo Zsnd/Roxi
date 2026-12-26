@@ -55,6 +55,14 @@ class RecoveryTest {
         }
     }
 
+    @Test fun disabledDuplicateCannotShadowActiveRule(){
+        val on=Rule("a.example",false)
+        val off=on.copy(enabled=false)
+        val both=listOf(off,on).toggle(Cmd.EnableRule(on.copy(),false))
+        assertTrue(both.none{it.enabled})
+        assertEquals(listOf(off,on),both.toggle(Cmd.EnableRule(both[1],true)))
+    }
+
     @Test fun staleSwitchEventsOnlyTouchTheirTarget(){
         val a=Rule("a.example",true)
         val b=Rule("b.example",false)

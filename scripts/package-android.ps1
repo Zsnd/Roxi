@@ -66,7 +66,7 @@ function Initialize-AndroidAssets {
     }
     @"
 Roxi Android $version, arm64-v8a. Personal testing build.
-Mihomo v1.19.36-roxi.2, modified for Android on 2026-12-26.
+Mihomo v1.19.36-roxi.3, modified for Android on 2026-12-26.
 Changes include VpnService integration, per-exit accounting and adaptive routing.
 Build from the matching Roxi source tree using scripts/build-android-core.ps1,
 the core/ and android/native/go/ overlays, and android/BUILD.md.

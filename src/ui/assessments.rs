@@ -138,7 +138,7 @@ fn reason(v: &View) -> String {
     }
     if v.mode == Mode::Direct {
         if v.rechecking {
-            return "复核下载速度".into();
+            return "复核线路表现".into();
         }
         return "当前网络 · 长期记忆".into();
     }
