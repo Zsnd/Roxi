@@ -1,0 +1,72 @@
+package dev.roxi.app
+
+data class Node(
+    val name:String="",val host:String="",val port:String="443",val password:String="",
+    val sni:String="",val pin:String="",val obfs:String="",val ca:String="",
+    val up:String="", val down:String=""
+)
+enum class Mode(val title:String){ RULE("按规则"), GLOBAL("全局代理"), DIRECT("全部直连") }
+enum class Status { STOPPED, STARTING, RUNNING, STOPPING }
+enum class NodeHealth(val label:String) {
+    CHECKING("正在验证"), AVAILABLE("已连接"), UNREACHABLE("节点不可用"),
+    NO_NETWORK("等待网络"), DIRECT("直连中")
+}
+internal fun initialHealth(online:Boolean,mode:Mode)=when {
+    !online->NodeHealth.NO_NETWORK
+    mode==Mode.DIRECT->NodeHealth.DIRECT
+    else->NodeHealth.CHECKING
+}
+internal fun NodeHealth.afterHandshake(success:Boolean)=when(this) {
+    NodeHealth.NO_NETWORK,NodeHealth.DIRECT->this
+    else->if(success)NodeHealth.AVAILABLE else NodeHealth.UNREACHABLE
+}
+data class Rule(val value:String, val proxy:Boolean, val isApp:Boolean=false,val enabled:Boolean=true)
+data class AppItem(val name:String,val pkg:String)
+data class Bytes(val up:Long=0,val down:Long=0)
+data class Totals(val proxy:Bytes=Bytes(),val direct:Bytes=Bytes(),val other:Bytes=Bytes())
+data class Flow(val id:String,val target:String,val app:String,val network:String,val exit:String,val rule:String,val up:Long,val down:Long,val active:Boolean)
+data class UiState(
+    val node: Node?=null, val mode:Mode=Mode.RULE, val status:Status=Status.STOPPED,
+    val rules:List<Rule> = emptyList(), val apps:List<AppItem> = emptyList(),val appsLoaded:Boolean=false,
+    val speed:Bytes=Bytes(),val session:Totals=Totals(),val month:Totals=Totals(),val total:Totals=Totals(),
+    val flows:List<Flow> = emptyList(),val adaptive:List<String> = emptyList(),
+    val latency:String="—",val exitDelay:String="—", val testing:Boolean=false,
+    val version:String="内置",val updating:Boolean=false,
+    val draft:Node?=null,val message:String="",val saved:Int=0,
+    val health:NodeHealth=NodeHealth.CHECKING,val ruleResult:RuleResult?=null
+)
+data class RuleResult(val edit:Cmd.EditRule,val saved:Boolean)
+sealed interface Cmd {
+    data object Toggle:Cmd
+    data class ChangeMode(val mode:Mode):Cmd
+    data class Save(val node:Node,val start:Boolean=false):Cmd
+    data object ImportYaml:Cmd
+    data object ImportLink:Cmd
+    data object CancelImport:Cmd
+    data class ImportCa(val node:Node):Cmd
+    data object ClearDraft:Cmd
+    data class EnableRule(val rule:Rule,val enabled:Boolean):Cmd
+    class EditRule(val original:Rule?,val replacement:Rule?):Cmd
+    data object Update:Cmd
+    data object Test:Cmd
+    data object Apps:Cmd
+    data object Dismiss:Cmd
+    data object ClearFlows:Cmd
+}
+
+// Apply the intent on the core thread's current list, never an old UI snapshot.
+internal fun List<Rule>.toggle(cmd:Cmd.EnableRule):List<Rule> {
+    val index=indexOfFirst{it.copy(enabled=cmd.rule.enabled)==cmd.rule}
+    checkUser(index>=0,"规则已变更")
+    return toMutableList().also{it[index]=it[index].copy(enabled=cmd.enabled)}
+}
+
+internal fun List<Rule>.edit(cmd:Cmd.EditRule):List<Rule> = toMutableList().apply {
+    if(cmd.original==null){
+        add(requireNotNull(cmd.replacement))
+    }else{
+        val index=indexOf(cmd.original)
+        checkUser(index>=0,"规则已变更")
+        if(cmd.replacement==null)removeAt(index) else set(index,cmd.replacement)
+    }
+}
