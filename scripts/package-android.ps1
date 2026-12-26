@@ -3,6 +3,8 @@
 param(
     [switch] $SkipNative,
     [switch] $PrepareOnly,
+    [switch] $Unsigned,
+    [string] $KeyDirectory = (Join-Path $env:USERPROFILE '.android/Roxi'),
     [string] $Sdk = $env:ANDROID_HOME,
     [string] $NdkVersion = '27.0.12077973',
     [string] $BuildToolsVersion = '36.0.0',
@@ -15,7 +17,8 @@ $android = Join-Path $root 'android'
 $main = Join-Path $android 'app/src/main'
 $assets = Join-Path $main 'assets'
 $gradleConfig = Get-Content -Raw -LiteralPath (Join-Path $android 'app/build.gradle')
-$version = [regex]::Match($gradleConfig, '(?m)^\s*versionName\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+$manifest = Get-Content -Raw -LiteralPath "$root/Cargo.toml"
+$version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"\s*$').Groups[1].Value
 $versionCode = [regex]::Match($gradleConfig, '(?m)^\s*versionCode\s*=\s*(\d+)').Groups[1].Value
 if (!$version -or !$versionCode) { throw 'Missing Android version name or code.' }
 $abi = 'arm64-v8a'
@@ -65,7 +68,8 @@ function Initialize-AndroidAssets {
         Copy-Item -LiteralPath $license -Destination "$assets/licenses/$component-LICENSE.txt" -Force
     }
     @"
-Roxi Android $version, arm64-v8a. Personal testing build.
+Roxi Android $version, arm64-v8a.
+https://github.com/Zsnd/Roxi/tree/v$version
 Mihomo v1.19.36-roxi.3, modified for Android on 2026-12-26.
 Changes include VpnService integration, per-exit accounting and adaptive routing.
 Build from the matching Roxi source tree using scripts/build-android-core.ps1,
@@ -81,12 +85,55 @@ See Rules-LICENSE.txt.
 "@ | Set-Content -LiteralPath "$assets/licenses/SOURCES.txt" -Encoding utf8NoBOM
 }
 
+function Set-AndroidReleaseSignature([string] $InputApk, [string] $OutputApk) {
+    # Keep credentials out of Gradle, process arguments, logs and build caches.
+    $keystore = Join-Path $KeyDirectory 'release.p12'
+    $protected = Join-Path $KeyDirectory 'release-password.dpapi'
+    foreach ($file in $keystore, $protected) {
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw 'Release identity unavailable. Use -Unsigned for local builds.'
+        }
+    }
+    $java = (Get-Command java.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo.FileName = $java
+    $process.StartInfo.UseShellExecute = $false
+    $process.StartInfo.RedirectStandardInput = $true
+    $process.StartInfo.CreateNoWindow = $true
+    foreach ($argument in @('-jar', "$tools/lib/apksigner.jar", 'sign', '--ks', $keystore,
+        '--ks-key-alias', 'roxi-release', '--ks-pass', 'stdin', '--v4-signing-enabled', 'false',
+        '--out', $OutputApk, $InputApk)) {
+        $process.StartInfo.ArgumentList.Add($argument)
+    }
+    $secret = [Security.Cryptography.ProtectedData]::Unprotect(
+        [IO.File]::ReadAllBytes($protected), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    try {
+        if (!$process.Start()) { throw 'Cannot start apksigner.' }
+        $inputStream = $process.StandardInput.BaseStream
+        $inputStream.Write($secret, 0, $secret.Length)
+        $inputStream.WriteByte(10)
+        $inputStream.Flush()
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw 'Release signing failed.' }
+    } finally {
+        [Array]::Clear($secret, 0, $secret.Length)
+        $process.Dispose()
+    }
+}
+
 function Assert-AndroidPackage([string] $Apk) {
     $signatures = & "$tools/apksigner.bat" verify --verbose --print-certs $Apk
     if ($LASTEXITCODE -ne 0 -or !($signatures -match '^Verified using v[23].*: true\s*$')) {
         throw 'Release APK signature verification failed.'
     }
-    $signatures | Where-Object { $_ -match '^Signer #1 certificate SHA-256 digest:' } | Write-Host
+    $expectedSigner = (Get-Content -Raw -LiteralPath "$android/release-cert.sha256").Trim()
+    $digests = @($signatures | Where-Object { $_ -match '^Signer #\d+ certificate SHA-256 digest:' })
+    if ($expectedSigner -notmatch '^[0-9a-f]{64}$' -or $digests.Count -ne 1 -or
+        $digests[0] -ine "Signer #1 certificate SHA-256 digest: $expectedSigner") {
+        throw 'Unexpected APK signing identity. No APK will be published.'
+    }
+    Write-Host $digests[0]
     & "$tools/zipalign.exe" -c -P 16 4 $Apk
     if ($LASTEXITCODE -ne 0) { throw 'APK alignment check failed.' }
     $badging = & "$tools/aapt2.exe" dump badging $Apk
@@ -144,8 +191,10 @@ foreach ($tool in "$tools/apksigner.bat", "$tools/aapt2.exe", "$tools/zipalign.e
 }
 
 if (!$SkipNative) {
+    & cargo test --locked --release --manifest-path "$root/crates/roxi-routing/Cargo.toml"
+    if ($LASTEXITCODE -ne 0) { throw 'Shared routing tests failed.' }
     & cargo test --locked --release --tests --manifest-path "$android/native/rust/Cargo.toml"
-    if ($LASTEXITCODE -ne 0) { throw 'Rust routing tests failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Android JNI bridge tests failed.' }
     foreach ($script in 'build-android-rust.ps1', 'build-android-core.ps1') {
         & pwsh.exe -NoProfile -File "$PSScriptRoot/$script" -Sdk $Sdk -NdkVersion $NdkVersion
         if ($LASTEXITCODE -ne 0) { throw "$script failed." }
@@ -169,7 +218,13 @@ try {
     Pop-Location
 }
 
-$apk = Join-Path $android 'app/build/outputs/apk/release/app-release.apk'
+$unsignedApk = Join-Path $android 'app/build/outputs/apk/release/app-release-unsigned.apk'
+if (!(Test-Path -LiteralPath $unsignedApk -PathType Leaf)) { throw 'Missing unsigned APK.' }
+& "$tools/zipalign.exe" -c -P 16 4 $unsignedApk
+if ($LASTEXITCODE -ne 0) { throw 'APK is not aligned for signing.' }
+if ($Unsigned) { Write-Host "Unsigned local build: $unsignedApk"; return }
+$apk = Join-Path $android 'app/build/outputs/apk/release/roxi-signed.apk'
+Set-AndroidReleaseSignature $unsignedApk $apk
 Assert-AndroidPackage $apk
 $dist = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist')).FullName
 $name = "Roxi-$version-android-arm64.apk"
@@ -178,5 +233,5 @@ $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash
 Copy-Item -LiteralPath $apk -Destination $dest -Force
 if (!(Test-AssetDigest $dest $hash)) { throw 'APK copy verification failed.' }
 "$hash  $name" | Set-Content -LiteralPath "$dest.sha256" -Encoding ascii
-Write-Host "Personal test release (local development key): $dest"
+Write-Host "Verified Android release: $dest"
 Write-Host "SHA256 $hash"

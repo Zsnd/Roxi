@@ -112,8 +112,8 @@ fn adaptive_details_show_automatic_trials_without_per_target_controls() {
     };
     w.host.snapshot.recent = vec![c];
     w.host.snapshot.adaptive_active = true;
-    let mut lab = crate::adaptive::Lab::default();
-    let key = crate::adaptive::candidate(Policy::Rule, &w.host.snapshot.recent[0]).unwrap();
+    let mut lab = roxi_routing::Lab::default();
+    let key = crate::model::adaptive_candidate(Policy::Rule, &w.host.snapshot.recent[0]).unwrap();
     lab.begin();
     lab.observe(serde_json::from_value(serde_json::json!({
         "generation":lab.generation, "samples":[],
@@ -135,7 +135,7 @@ fn adaptive_details_show_automatic_trials_without_per_target_controls() {
     w.click("自适应  1");
     assert!(w.host.view.page == Page::Adaptive);
     let v = &mut w.host.snapshot.assessments[0];
-    v.mode = crate::adaptive::Mode::Trial;
+    v.mode = roxi_routing::Mode::Trial;
     v.remaining = 3;
     v.tested = 5;
     v.direct_ms = 149;
@@ -144,7 +144,7 @@ fn adaptive_details_show_automatic_trials_without_per_target_controls() {
     v.proxy_ok = 5;
     v.comparison.proxy = 15_610_010;
     v.comparison.proxy_n = 3;
-    v.comparison.stage = crate::adaptive::Stage::Download;
+    v.comparison.stage = roxi_routing::Stage::Download;
     w.draw();
     w.draw();
     let texts = ui_texts(&w);
@@ -155,7 +155,7 @@ fn adaptive_details_show_automatic_trials_without_per_target_controls() {
         "停止评估" | "结束试用" | "自动调整" | "临时直连" | "试用直连"
     )));
     let v = &mut w.host.snapshot.assessments[0];
-    v.mode = crate::adaptive::Mode::Direct;
+    v.mode = roxi_routing::Mode::Direct;
     v.target.host = "8.8.8.8:8443".into();
     v.tested = 0;
     v.comparison = Default::default();

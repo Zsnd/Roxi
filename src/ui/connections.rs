@@ -156,7 +156,7 @@ fn known(value: &str) -> &str {
 fn rule_label<'a>(state: &Snapshot, c: &'a Connection) -> &'a str {
     if state.adaptive_active
         && !state.assessments.is_empty()
-        && crate::adaptive::candidate(state.settings.policy, c)
+        && crate::model::adaptive_candidate(state.settings.policy, c)
             .is_some_and(|key| state.assessments.iter().any(|row| row.target == key))
     {
         "默认出口 · 自适应"

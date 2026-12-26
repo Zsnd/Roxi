@@ -358,11 +358,11 @@ impl Core {
 
     // The monitor may have sealed this generation first. Repeating the same
     // drain returns the old generation's withdrawals without re-enabling it.
-    pub fn revoke_choices(&self, generation: u64) -> Result<Vec<crate::adaptive::Target>> {
+    pub fn revoke_choices(&self, generation: u64) -> Result<Vec<roxi_routing::Target>> {
         #[derive(serde::Deserialize)]
         struct Receipt {
             generation: u64,
-            revoked: Vec<crate::adaptive::Target>,
+            revoked: Vec<roxi_routing::Target>,
         }
         let receipt: Receipt = self
             .request(reqwest::Method::PUT, "/proxies/HY2/route-choices")
@@ -375,7 +375,7 @@ impl Core {
         Ok(receipt.revoked)
     }
 
-    pub fn apply_choices(&self, lab: &crate::adaptive::Lab) -> Result<()> {
+    pub fn apply_choices(&self, lab: &roxi_routing::Lab) -> Result<()> {
         self.request(reqwest::Method::PUT, "/proxies/HY2/route-choices")
             .timeout(Duration::from_secs(1))
             .json(&json!({"generation":lab.generation,"automatic":lab.active(),"choices":lab.choices(),"remembered":lab.seeds()}))
@@ -384,7 +384,7 @@ impl Core {
         Ok(())
     }
 
-    pub fn observations(&self) -> Result<crate::adaptive::Report> {
+    pub fn observations(&self) -> Result<roxi_routing::Report> {
         Ok(self
             .request(reqwest::Method::GET, "/proxies/HY2/route-observations")
             .timeout(Duration::from_millis(900))
@@ -395,8 +395,8 @@ impl Core {
 
     pub fn prepare_route_test(
         &self,
-        job: &crate::adaptive::Job,
-    ) -> impl FnOnce() -> Option<crate::adaptive::Pair> + Send + use<> {
+        job: &roxi_routing::Job,
+    ) -> impl FnOnce() -> Option<roxi_routing::Pair> + Send + use<> {
         let req = self
             .request(reqwest::Method::POST, "/proxies/HY2/route-test")
             .timeout(Duration::from_secs(7))

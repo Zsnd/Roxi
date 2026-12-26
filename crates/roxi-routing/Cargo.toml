@@ -1,0 +1,15 @@
+[package]
+name = "roxi-routing"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Adaptive routing decisions and network-scoped memory shared by Roxi clients"
+
+[dependencies]
+anyhow = "1"
+ipnet = "2"
+serde = { version = "1", features = ["derive"] }
+url = "2"
+
+[dev-dependencies]
+serde_json = "1"

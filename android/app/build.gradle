@@ -3,6 +3,11 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose'
 }
 
+// Read the application version from the root package. The Android upgrade
+// sequence is independent of the user-visible version and must only increase.
+def productManifest = providers.fileContents(rootProject.layout.projectDirectory.file("../Cargo.toml")).asText.get()
+def productVersion = (productManifest =~ /(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"\s*$/)[0][1]
+
 android {
     namespace = "dev.roxi.app"
     compileSdk {
@@ -12,8 +17,8 @@ android {
         applicationId = "dev.roxi.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 600
-        versionName = "0.6.0"
+        versionCode = 10000
+        versionName = productVersion
         ndk { abiFilters.add("arm64-v8a") }
     }
     buildFeatures { compose = true; buildConfig = true }
@@ -24,8 +29,7 @@ android {
     buildTypes {
         debug { debuggable = true }
         release {
-            // Personal test build, signed by the same local development key for in-place upgrades.
-            signingConfig = signingConfigs.debug
+            // Sign the already aligned APK outside Gradle using the release identity.
             debuggable = false
             minifyEnabled = false
         }

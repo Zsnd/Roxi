@@ -103,7 +103,8 @@ pub struct Memory {
 }
 
 impl Memory {
-    pub(crate) fn migrate(&mut self, now: i64) -> bool {
+    /// Upgrade a legacy expiry in place. Discard the record if this returns false.
+    pub fn migrate(&mut self, now: i64) -> bool {
         if self.expires_ms != 0 {
             if self.expires_ms <= now || self.expires_ms > now.saturating_add(LEGACY_MAX_MS) {
                 return false;

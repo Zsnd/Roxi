@@ -4,7 +4,7 @@
 #[test]
 fn download_reports_from_both_capture_types_drive_new_choices() {
     let records: [Report; 2] =
-        serde_json::from_str(include_str!("../../tests/fixtures/loopback.json")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/loopback.json")).unwrap();
     let now = Instant::now();
     for (mut report, direct_faster) in records.into_iter().zip([false, true]) {
         report.states[0].slot = 1;
@@ -132,43 +132,6 @@ fn single_validated_pair_and_real_transfer_allow_fast_trial() {
     assert_eq!(lab.choices()[0].mode, Mode::Trial);
 }
 
-#[test]
-fn literal_endpoints_do_not_mix_ports_or_override_rules() {
-    let mut c = item();
-    c.host.clear();
-    c.ip = "8.8.8.8".into();
-    c.port = 8443;
-    assert_eq!(candidate(Policy::Rule, &c).unwrap().host, "8.8.8.8:8443");
-    c.port = 443;
-    assert_eq!(candidate(Policy::Rule, &c).unwrap().host, "8.8.8.8");
-    c.ip = "2606:4700:4700::1111".into();
-    c.port = 80;
-    assert_eq!(
-        candidate(Policy::Rule, &c).unwrap().host,
-        "[2606:4700:4700::1111]:80"
-    );
-    c.matched_default = false;
-    assert!(candidate(Policy::Rule, &c).is_none());
-    c.matched_default = true;
-    for ip in [
-        "127.0.0.1",
-        "::1",
-        "198.18.0.12",
-        "192.168.0.45",
-        "fc00::2",
-        "::ffff:192.168.0.1",
-        "100.64.2.2",
-        "203.0.113.1",
-    ] {
-        c.ip = ip.into();
-        assert!(candidate(Policy::Rule, &c).is_none(), "{ip}");
-    }
-    c.host = "mirror.example.com".into();
-    assert_eq!(
-        candidate(Policy::Rule, &c).unwrap().host,
-        "mirror.example.com:80"
-    );
-}
 #[test]
 fn two_clean_transfers_can_confirm_a_large_advantage() {
     let v = series(8_000_000, 800_000);
@@ -373,13 +336,6 @@ fn new_connection_can_trial_while_earlier_proxy_download_is_open() {
 }
 #[test]
 fn raw_ip_can_learn_on_two_fast_trials_and_reconnect_next_year() -> anyhow::Result<()> {
-    use crate::{model::Server, storage::RouteCache};
-    let dir = tempfile::tempdir()?;
-    let node = Server {
-        host: "node.example.com".into(),
-        ..Default::default()
-    };
-    let scope = [82; 32];
     let start = Instant::now();
     let mut a = Lab::default();
     a.begin();
@@ -429,17 +385,12 @@ fn raw_ip_can_learn_on_two_fast_trials_and_reconnect_next_year() -> anyhow::Resu
     a.observe(r.clone(), start, 11_000);
     let rows = a.memories().to_vec();
     assert_eq!(rows.len(), 1);
-    RouteCache::open(dir.path(), scope, &node, 11_000).checkpoint(
-        dir.path(),
-        rows.clone(),
-        11_000,
-    )?;
+    let saved = serde_json::to_vec(&rows)?;
     drop(a);
     let day = 366 * 86_400_000i64;
     let mut next = Lab::default();
     next.begin();
-    let cache = RouteCache::open(dir.path(), scope, &node, day);
-    next.restore(cache.rows().to_vec(), day);
+    next.restore(serde_json::from_slice(&saved)?, day);
     assert_eq!(next.seeds(), &rows);
     r.samples.clear();
     r.states[0].trial_id = 1;
@@ -605,76 +556,28 @@ fn repeated_short_connections_collect_evidence_and_trial_once() {
 }
 
 use super::*;
-use crate::model::{Exit, Policy};
-fn item() -> Connection {
-    Connection {
-        matched_default: true,
-        host: "mirror.example.com".into(),
-        network: "TCP".into(),
-        port: 443,
-        active: true,
-        process: "dl.exe".into(),
-        exit: Some(Exit::Proxy),
-        id: "a".into(),
-        ..Default::default()
+
+#[test]
+fn endpoint_normalizes_domains_without_admitting_local_or_ambiguous_hosts() {
+    let target = endpoint("  MIRROR.Example.com. ", 443, "app").unwrap();
+    assert_eq!(target.host, "mirror.example.com");
+    for name in [
+        "router.home.arpa",
+        "host.local.",
+        "device.LAN",
+        "test\0.example.org",
+        "example.com,user",
+        "example.org:443",
+        "untrusted@example.com",
+        "127.0.0.1",
+        "[::1]",
+    ] {
+        assert!(endpoint(name, 443, "app").is_none(), "{name}");
     }
 }
-#[test]
-fn adaptive_candidate_only_default() {
-    let c = item();
-    assert!(candidate(Policy::Rule, &c).is_some());
-    for p in [Policy::Direct, Policy::Global] {
-        assert!(candidate(p, &c).is_none())
-    }
-    for bad in [
-        Connection {
-            matched_default: false,
-            rule: "默认出口".into(),
-            ..item()
-        },
-        Connection {
-            host: "10.0.0.1".into(),
-            ..item()
-        },
-        Connection {
-            host: "NAS.local.".into(),
-            ..item()
-        },
-        Connection {
-            host: "router.home".into(),
-            ..item()
-        },
-        Connection {
-            host: "anything.onion".into(),
-            ..item()
-        },
-        Connection {
-            host: "mirror.999".into(),
-            ..item()
-        },
-        Connection {
-            host: "intranet".into(),
-            ..item()
-        },
-        Connection {
-            network: "UDP".into(),
-            ..item()
-        },
-        Connection {
-            active: false,
-            ..item()
-        },
-        Connection {
-            port: 8443,
-            ..item()
-        },
-        Connection {
-            exit: Some(Exit::Direct),
-            ..item()
-        },
-    ] {
-        assert!(candidate(Policy::Rule, &bad).is_none());
-    }
+
+fn item() -> Target {
+    endpoint("mirror.example.com", 443, "dl.exe").unwrap()
 }
 fn ok(n: u32) -> Outcome {
     Outcome {
@@ -1036,7 +939,7 @@ fn cooldown_cache_is_bounded_scoped_and_does_not_renew_from_replays() {
     let mut lab = Lab::default();
     lab.begin();
     let at = Instant::now();
-    let t = candidate(Policy::Rule, &item()).unwrap();
+    let t = item();
     let mut now = at;
     for expected in [300, 600, 1200, 2400, 4800, 9600, 14400, 14400] {
         let until = lab.backoffs.record(&t, now, Cause::Dial);
@@ -1115,7 +1018,7 @@ fn withdrawal_after_eviction_suppresses_same_target_without_recording_proxy_win(
     lab.restore(vec![memory()], 0);
     let now = Instant::now();
     let mut r = discovered();
-    r.revoked.push(candidate(Policy::Rule, &item()).unwrap());
+    r.revoked.push(item());
     lab.observe(
         Report {
             generation: 1,

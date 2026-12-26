@@ -1,6 +1,6 @@
 use super::home::bytes;
 use super::*;
-use crate::adaptive::{Advice, Hint, Mode, Stage, View};
+use roxi_routing::{Advice, Hint, Mode, Stage, View};
 
 impl UiState {
     pub(super) fn adaptive_entry(&mut self, ui: &mut Ui<'_>, state: &Snapshot) {

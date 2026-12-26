@@ -3,7 +3,7 @@
 .SYNOPSIS
     Monitor a packaged Roxi --soak-test without operating on existing instances.
 .EXAMPLE
-    .\scripts\test-stability.ps1 -Exe .\dist\Roxi-1.0.0-rc.2-windows-x64\Roxi.exe -Seconds 30
+    .\scripts\test-stability.ps1 -Exe .\dist\Roxi-1.0.0-windows-x64\Roxi.exe -Seconds 30
 .DESCRIPTION
     Use a new directory for each run. status.json reports progress and the final
     result. samples.csv contains one row per process and a total at each sample.

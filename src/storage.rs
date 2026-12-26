@@ -1,10 +1,10 @@
 use crate::{
-    adaptive::{Memory, Target},
     model::{Server, Settings},
     platform,
     traffic::{Monthly, Split, Traffic},
 };
 use anyhow::{Context, Result, ensure};
+use roxi_routing::{Memory, Target};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, io, path::Path};
 mod recovery;
