@@ -2855,7 +2855,7 @@ dependencies = [
 
 [[package]]
 name = "roxi"
-version = "1.0.0-rc.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "cpui",
@@ -2863,6 +2863,7 @@ dependencies = [
  "percent-encoding",
  "png",
  "reqwest",
+ "roxi-routing",
  "rustls",
  "serde",
  "serde_json",
@@ -2877,6 +2878,17 @@ dependencies = [
  "winreg",
  "winresource",
  "zip",
+]
+
+[[package]]
+name = "roxi-routing"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ipnet",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

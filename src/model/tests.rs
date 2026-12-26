@@ -223,3 +223,118 @@ fn specific_rules_first() {
         ["a.net", "b.a.net", "a.net", "1.1.0.0/16", "1.0.0.0/8"]
     );
 }
+
+fn item() -> Connection {
+    Connection {
+        matched_default: true,
+        host: "mirror.example.com".into(),
+        network: "TCP".into(),
+        port: 443,
+        active: true,
+        process: "dl.exe".into(),
+        exit: Some(Exit::Proxy),
+        id: "a".into(),
+        ..Default::default()
+    }
+}
+#[test]
+fn adaptive_candidate_only_default() {
+    let c = item();
+    assert!(adaptive_candidate(Policy::Rule, &c).is_some());
+    for p in [Policy::Direct, Policy::Global] {
+        assert!(adaptive_candidate(p, &c).is_none())
+    }
+    for bad in [
+        Connection {
+            matched_default: false,
+            rule: "默认出口".into(),
+            ..item()
+        },
+        Connection {
+            host: "10.0.0.1".into(),
+            ..item()
+        },
+        Connection {
+            host: "NAS.local.".into(),
+            ..item()
+        },
+        Connection {
+            host: "router.home".into(),
+            ..item()
+        },
+        Connection {
+            host: "anything.onion".into(),
+            ..item()
+        },
+        Connection {
+            host: "mirror.999".into(),
+            ..item()
+        },
+        Connection {
+            host: "intranet".into(),
+            ..item()
+        },
+        Connection {
+            network: "UDP".into(),
+            ..item()
+        },
+        Connection {
+            active: false,
+            ..item()
+        },
+        Connection {
+            port: 8443,
+            ..item()
+        },
+        Connection {
+            exit: Some(Exit::Direct),
+            ..item()
+        },
+    ] {
+        assert!(adaptive_candidate(Policy::Rule, &bad).is_none());
+    }
+}
+
+#[test]
+fn literal_endpoints_do_not_mix_ports_or_override_rules() {
+    let mut c = item();
+    c.host.clear();
+    c.ip = "8.8.8.8".into();
+    c.port = 8443;
+    assert_eq!(
+        adaptive_candidate(Policy::Rule, &c).unwrap().host,
+        "8.8.8.8:8443"
+    );
+    c.port = 443;
+    assert_eq!(
+        adaptive_candidate(Policy::Rule, &c).unwrap().host,
+        "8.8.8.8"
+    );
+    c.ip = "2606:4700:4700::1111".into();
+    c.port = 80;
+    assert_eq!(
+        adaptive_candidate(Policy::Rule, &c).unwrap().host,
+        "[2606:4700:4700::1111]:80"
+    );
+    c.matched_default = false;
+    assert!(adaptive_candidate(Policy::Rule, &c).is_none());
+    c.matched_default = true;
+    for ip in [
+        "127.0.0.1",
+        "::1",
+        "198.18.0.12",
+        "192.168.0.45",
+        "fc00::2",
+        "::ffff:192.168.0.1",
+        "100.64.2.2",
+        "203.0.113.1",
+    ] {
+        c.ip = ip.into();
+        assert!(adaptive_candidate(Policy::Rule, &c).is_none(), "{ip}");
+    }
+    c.host = "mirror.example.com".into();
+    assert_eq!(
+        adaptive_candidate(Policy::Rule, &c).unwrap().host,
+        "mirror.example.com:80"
+    );
+}

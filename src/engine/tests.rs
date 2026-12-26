@@ -113,7 +113,7 @@ fn interprets_live_connections() {
 #[test]
 #[ignore = "Authenticated loopback only; never changes system settings."]
 fn adaptive_choice_loopback() -> Result<()> {
-    use crate::adaptive::{Lab, Target};
+    use roxi_routing::{Lab, Target};
     let dir = TempDir::new()?;
     let mut s = settings();
     let mut core = Core::start(dir.path(), &s)?;
@@ -184,13 +184,13 @@ fn adaptive_choice_loopback() -> Result<()> {
 fn remembered_routes_are_dormant_and_scoped_to_one_automatic_epoch() -> Result<()> {
     let dir = TempDir::new()?;
     let core = Core::start(dir.path(), &settings())?;
-    let mut lab = crate::adaptive::Lab::default();
+    let mut lab = roxi_routing::Lab::default();
     lab.begin();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis() as i64;
     lab.restore(
-        vec![crate::adaptive::Memory {
+        vec![roxi_routing::Memory {
             host: "mirror.example.com".into(),
             process: "browser.exe".into(),
             pin: "8.8.8.8".into(),
@@ -768,7 +768,7 @@ fn byte_bandwidth_preserves_the_unit_on_import_and_save() -> Result<()> {
 fn close_automatic_epoch_after_monitor_is_idempotent() -> Result<()> {
     let dir = TempDir::new()?;
     let core = Core::start(dir.path(), &settings())?;
-    let mut lab = crate::adaptive::Lab::default();
+    let mut lab = roxi_routing::Lab::default();
     lab.begin();
     core.apply_choices(&lab)?;
     core.prepare_network_revoke(lab.generation)();

@@ -1,25 +1,10 @@
 //! Android owns the VPN lifecycle, authenticated core transport and encrypted
-//! storage. This library keeps the desktop decision engine and its constraints.
-// --all-targets overrides lib.test=false. Only the integration test binary
-// should exercise this library. The shared unit suite uses desktop storage.
-#![cfg(not(test))]
+//! storage. This library translates between JNI messages and the shared engine.
 
+use roxi_routing::{Job, Lab, Memory, Pair, Report, Target};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-include!(concat!(env!("OUT_DIR"), "/shared.rs"));
-use adaptive::{Job, Lab, Memory, Pair, Report, Target};
-
-// The desktop-only Snapshot in model.rs is never constructed on Android.
-// Satisfy its unused field types without linking Windows services.
-mod maintenance {
-    pub type Issue = ();
-}
-mod traffic {
-    pub type Monthly = ();
-    pub type Traffic = ();
-}
 
 mod native;
 

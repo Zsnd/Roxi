@@ -1,6 +1,6 @@
 //! A TLS measurement can start a trial; it never promotes an exit.
 //! Learning uses only comparable transfers to the same destination and app.
-use crate::model::{Connection, Exit, Policy, Rule};
+pub mod address;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
@@ -12,22 +12,6 @@ use memory::{Backoffs, Cause, Remembered};
 pub struct Target {
     pub host: String,
     pub process: String,
-}
-
-pub fn candidate(policy: Policy, c: &Connection) -> Option<Target> {
-    if policy != Policy::Rule
-        || !c.matched_default
-        || !c.active
-        || c.exit != Some(Exit::Proxy)
-        || c.network != "TCP"
-        || c.port == 0
-        || c.process.is_empty()
-        || c.process == "未知"
-    {
-        return None;
-    }
-    let host = if c.host.is_empty() { &c.ip } else { &c.host };
-    endpoint(host, c.port, &c.process)
 }
 
 fn valid_target(host: &str, process: &str) -> Option<Target> {
@@ -53,7 +37,7 @@ fn public_ip(ip: IpAddr) -> bool {
     static RESERVED: std::sync::OnceLock<Vec<ipnet::IpNet>> = std::sync::OnceLock::new();
     !RESERVED
         .get_or_init(|| {
-            crate::model::LOCAL_NETS
+            address::LOCAL_NETS
                 .iter()
                 .copied()
                 .chain([
@@ -76,7 +60,8 @@ fn public_ip(ip: IpAddr) -> bool {
         .any(|n| n.contains(&ip))
 }
 
-fn endpoint(host: &str, port: u16, process: &str) -> Option<Target> {
+/// Build a public target for traffic already selected by the caller for adaptive routing.
+pub fn endpoint(host: &str, port: u16, process: &str) -> Option<Target> {
     if process.is_empty()
         || process == "未知"
         || process.len() > 32768
@@ -99,13 +84,12 @@ fn endpoint(host: &str, port: u16, process: &str) -> Option<Target> {
     if !matches!(port, 80 | 443) {
         return None;
     }
-    let host = Rule {
-        value: host.to_owned(),
-        ..Rule::default()
+    let raw = host.trim();
+    if raw.len() > 1024 || raw.chars().any(char::is_control) {
+        return None;
     }
-    .normalized()
-    .ok()?
-    .value;
+    let host = address::hostname(raw).ok()?;
+    address::ensure_nonlocal(&host).ok()?;
     let (_, tld) = host.rsplit_once('.')?;
     if tld.bytes().all(|b| b.is_ascii_digit())
         || [

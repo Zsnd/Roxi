@@ -28,6 +28,10 @@
 *.key
 *.pfx
 *.p12
+*.keystore
+*.jks
+keystore.properties
+signing.properties
 *.sqlite*
 *.db
 /settings.json

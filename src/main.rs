@@ -1,5 +1,4 @@
 #![windows_subsystem = "windows"]
-mod adaptive;
 mod controller;
 mod engine;
 mod import;

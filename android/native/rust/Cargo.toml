@@ -1,26 +1,18 @@
 [package]
 name = "roxi-adaptive"
-version = "0.6.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 description = "JNI host for Roxi's network-scoped automatic routing"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-# Exercise the public Android boundary in tests/bridge.rs. Desktop tests for
-# the shared modules run with the Windows controller and DPAPI store.
-test = false
-doctest = false
 
 [dependencies]
-anyhow = "1"
-ipnet = "2"
+roxi-routing = { path = "../../../crates/roxi-routing" }
 jni = { version = "0.21.1", default-features = false }
-percent-encoding = "2"
-rustls = { version = "0.23", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-url = "2"
 
 [profile.release]
 strip = true

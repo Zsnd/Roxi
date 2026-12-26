@@ -1,8 +1,8 @@
 //! Rule mode opens one network-scoped observation session. The core sees
 //! actual final matches, including connections too short for the UI list.
 use super::*;
-use crate::adaptive::{Job, Lab, Pair, Target};
 use crate::platform::{NetworkMonitor, NetworkStamp};
+use roxi_routing::{Job, Lab, Pair, Target};
 
 #[derive(Default)]
 pub(super) struct Learning {
@@ -270,14 +270,14 @@ mod tests {
             Default::default(),
         );
         let server = Server::default();
-        let valid = crate::adaptive::Memory {
+        let valid = roxi_routing::Memory {
             host: "cdn.example.org".into(),
             process: "browser.exe".into(),
             family: "unknown".into(),
             pin: "8.8.8.8".into(),
             expires_ms: 0,
         };
-        let invalid = crate::adaptive::Memory {
+        let invalid = roxi_routing::Memory {
             pin: "127.0.0.1".into(),
             host: "stale.example.org".into(),
             ..valid.clone()
@@ -311,14 +311,14 @@ mod tests {
             Default::default(),
         );
         let node = Server::default();
-        let bad = crate::adaptive::Memory {
+        let bad = roxi_routing::Memory {
             host: "rare.example.org".into(),
             process: "browser.exe".into(),
             pin: "8.8.8.8".into(),
             family: "unknown".into(),
             expires_ms: 0,
         };
-        let healthy = crate::adaptive::Memory {
+        let healthy = roxi_routing::Memory {
             host: "good.example.org".into(),
             ..bad.clone()
         };
@@ -349,7 +349,7 @@ mod tests {
         let d = tempfile::tempdir()?;
         let dir = d.path();
         let node = Server::default();
-        let mut preference = crate::adaptive::Memory {
+        let mut preference = roxi_routing::Memory {
             host: "rare.example.org".into(),
             process: "browser.exe".into(),
             pin: "8.8.8.8".into(),
@@ -391,14 +391,14 @@ mod tests {
             let d = tempfile::tempdir()?;
             let dir = d.path();
             let node = Server::default();
-            let bad = crate::adaptive::Memory {
+            let bad = roxi_routing::Memory {
                 host: "rare.example.org".into(),
                 process: "browser.exe".into(),
                 pin: "8.8.8.8".into(),
                 family: "unknown".into(),
                 expires_ms: 0,
             };
-            let good = crate::adaptive::Memory {
+            let good = roxi_routing::Memory {
                 process: "other.exe".into(),
                 ..bad.clone()
             };
@@ -448,14 +448,14 @@ mod tests {
         let d = tempfile::tempdir()?;
         let dir = d.path();
         let node = Server::default();
-        let bad = crate::adaptive::Memory {
+        let bad = roxi_routing::Memory {
             host: "rare.example.org".into(),
             process: "browser.exe".into(),
             pin: "8.8.8.8".into(),
             family: "unknown".into(),
             expires_ms: 0,
         };
-        let good = crate::adaptive::Memory {
+        let good = roxi_routing::Memory {
             host: "other.example.org".into(),
             ..bad.clone()
         };

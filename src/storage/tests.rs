@@ -384,6 +384,32 @@ fn opening_one_profile_migrates_valid_old_routes_in_other_networks_once() -> Res
 }
 
 #[test]
+fn remembered_ip_roundtrips_through_dpapi_into_next_years_lab() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let dir = d.path();
+    let node = Server {
+        host: "node.example.com".into(),
+        ..Default::default()
+    };
+    let scope = [82; 32];
+    let row = Memory {
+        host: "8.8.8.8:8443".into(),
+        process: "dl.exe".into(),
+        pin: "8.8.8.8".into(),
+        family: "v4".into(),
+        expires_ms: 0,
+    };
+    RouteCache::open(dir, scope, &node, 11_000).checkpoint(dir, vec![row.clone()], 11_000)?;
+    let next_year = 366 * 86_400_000i64;
+    let stored = RouteCache::open(dir, scope, &node, next_year);
+    let mut lab = roxi_routing::Lab::default();
+    lab.begin();
+    lab.restore(stored.rows().to_vec(), next_year);
+    assert_eq!(lab.seeds(), &[row]);
+    Ok(())
+}
+
+#[test]
 fn route_cache_survives_restart_without_writing_plaintext_or_unchanged_records() -> Result<()> {
     let d = tempfile::tempdir()?;
     let dir = d.path();

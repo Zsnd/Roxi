@@ -21,14 +21,17 @@ try {
     if ($artifacts.Count -ne 1) { throw 'Expected one Roxi binary from Cargo.' }
     $artifact = Get-Item -LiteralPath $artifacts[0] -ErrorAction Stop
     $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or !$metadata.packages[0].version) { throw 'Cannot read package version.' }
-    if ($artifact.VersionInfo.ProductVersion -cne $metadata.packages[0].version) {
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read workspace metadata.' }
+    $desktop = @($metadata.packages | Where-Object { $_.name -ceq 'roxi' })
+    if ($desktop.Count -ne 1 -or !$desktop[0].version) { throw 'Cannot identify the Roxi desktop package.' }
+    $version = $desktop[0].version
+    if ($artifact.VersionInfo.ProductVersion -cne $version) {
         throw 'Built executable version does not match the package version.'
     }
     if ($artifact.VersionInfo.FileDescription -cne 'Roxi' -or $artifact.VersionInfo.ProductName -cne 'Roxi') {
         throw 'Unexpected Roxi application name.'
     }
-    $name = "Roxi-$($metadata.packages[0].version)-windows-x64"
+    $name = "Roxi-$version-windows-x64"
     $dir = (New-Item -ItemType Directory -Force -Path "dist\$name").FullName
     $runtime = (New-Item -ItemType Directory -Force -Path "$dir\runtime").FullName
     $files = @(
