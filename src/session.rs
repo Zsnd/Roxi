@@ -1,13 +1,31 @@
 //! A session owns the core and its Windows recovery journal.
 //! Validate the node before taking over the network.
-use crate::{engine::Core, model::*, platform};
+use crate::{
+    engine::{Core, Listener},
+    model::*,
+    platform,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 
 pub fn trial(dir: &Path, settings: &Settings, cancel: &dyn Fn() -> bool) -> Result<Core> {
+    checked_core(dir, settings, Listener::Configured, cancel)
+}
+
+// The active session still owns the configured port until the switch commits.
+pub fn preview_change(dir: &Path, settings: &Settings, cancel: &dyn Fn() -> bool) -> Result<Core> {
+    checked_core(dir, settings, Listener::Temporary, cancel)
+}
+
+fn checked_core(
+    dir: &Path,
+    settings: &Settings,
+    listener: Listener,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Core> {
     let mut local = settings.clone();
     local.capture = Capture::System;
-    let core = Core::start_cancellable(dir, &local, cancel)?;
+    let core = Core::start_cancellable(dir, &local, listener, cancel)?;
     ensure!(!cancel(), "已取消连接");
     if settings.policy != Policy::Direct {
         core.check_node()?;
@@ -43,6 +61,13 @@ impl Session {
         let activated = (|| -> Result<(Core, ActiveCapture)> {
             match settings.capture {
                 Capture::System => {
+                    // A switch from TUN was checked on an ephemeral port. Only
+                    // publish the user's port after the old core has released it.
+                    if checked.port() != settings.proxy_port {
+                        checked.stop();
+                        checked = trial(dir, settings, &cancelled)?;
+                        ensure!(!cancelled(), "已取消连接");
+                    }
                     ensure!(checked.alive(), "核心已停止");
                     let snapshot = platform::enable_proxy(dir, checked.port(), proxy_access)?;
                     Ok((checked, ActiveCapture::System(snapshot)))
@@ -51,7 +76,8 @@ impl Session {
                     checked.stop();
                     platform::begin_tun(dir)?;
                     ensure!(!cancelled(), "已取消连接");
-                    let tun = Core::start_cancellable(dir, settings, &cancelled)?;
+                    let tun =
+                        Core::start_cancellable(dir, settings, Listener::Configured, &cancelled)?;
                     ensure!(!cancelled(), "已取消连接");
                     platform::confirm_tun(dir)?;
                     if settings.policy != Policy::Direct {

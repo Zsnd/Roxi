@@ -395,6 +395,7 @@ fn decode_settings(plain: &[u8]) -> Result<Settings> {
                 "server",
                 "policy",
                 "capture",
+                "proxy_port",
                 "rules",
                 "adaptive",
                 "autostart",

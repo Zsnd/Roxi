@@ -7,10 +7,10 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>v1.0.0</strong> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.0/Roxi-1.0.0-windows-x64-setup.exe">Windows 安装版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.0/Roxi-1.0.0-windows-x64.zip">Windows 便携版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.0/Roxi-1.0.0-android-arm64.apk">Android APK</a> ·
+  <strong>v1.0.1</strong> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.1/Roxi-1.0.1-windows-x64-setup.exe">Windows 安装版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.1/Roxi-1.0.1-windows-x64.zip">Windows 便携版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.1/Roxi-1.0.1-android-arm64.apk">Android APK</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/latest">最新版本与校验文件</a>
 </p>
 
@@ -32,6 +32,7 @@
 | 平台差异 | Windows 11 x64 | Android 10 及以上 ARM64 |
 | --- | --- | --- |
 | 流量接管 | 系统代理，或需管理员权限的 TUN（实验） | 系统 VPN，前台服务保持连接 |
+| 本地代理 | HTTP 和 SOCKS5 共用 `127.0.0.1:5678`，停止后可改端口 | 不提供本地代理端口 |
 | 按应用分流 | 程序路径或进程名 | 应用包名 |
 | 自适应评估 | 仅在确认非计量的网络上评估 | 包括蜂窝网络，重新联网后复核 |
 | 连接详情 | 可筛选活跃连接、复制路径、修改域名出口 | 可查看应用包名和连接状态 |
@@ -52,7 +53,7 @@
 ## 安装注意事项
 
 - **Windows**　便携版需完整解压并保留 `runtime`。安装包未使用 Authenticode 签名，请对照发布页的 SHA-256 校验文件。
-- **Android**　1.0.0 使用正式签名，无法覆盖旧开发签名版。卸载会清除本机数据，请先保存原始节点配置和手动规则。
+- **Android**　从 1.0.0 起使用正式签名，无法覆盖旧开发签名版。卸载会清除本机数据，请先保存原始节点配置和手动规则。
 
 ## 源码目录
 

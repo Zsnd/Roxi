@@ -66,6 +66,7 @@ enum Page {
 #[derive(Default)]
 pub struct UiState {
     diagnostics: Option<String>,
+    proxy_port_draft: Option<(u16, String)>,
     restored_id: u64,
     page: Page,
     adaptive_back: Page,
@@ -93,6 +94,7 @@ impl UiState {
             self.draft = None;
             self.pending_rule_save = None;
             self.diagnostics = None;
+            self.proxy_port_draft = None;
             self.quick_change = None;
             self.notice = None;
         }
@@ -150,6 +152,7 @@ impl UiState {
 
     fn navigate(&mut self, page: Page) {
         self.diagnostics = None;
+        self.proxy_port_draft = None;
         if page == Page::Adaptive {
             self.adaptive_back = self.page;
         }

@@ -42,6 +42,7 @@ impl Request {
             merge(&base.server, &current.server, &mut next.server)?;
             merge(&base.policy, &current.policy, &mut next.policy)?;
             merge(&base.capture, &current.capture, &mut next.capture)?;
+            merge(&base.proxy_port, &current.proxy_port, &mut next.proxy_port)?;
             merge(&base.adaptive, &current.adaptive, &mut next.adaptive)?;
             merge(&base.autostart, &current.autostart, &mut next.autostart)?;
             merge_rules(&base.rules, &current.rules, &mut next.rules)?;

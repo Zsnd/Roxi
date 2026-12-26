@@ -80,6 +80,8 @@ struct Backup {
     server: Option<Server>,
     policy: Policy,
     capture: Capture,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy_port: Option<u16>,
     adaptive: bool,
     rules: Vec<Rule>,
 }
@@ -94,6 +96,7 @@ fn encrypt(settings: &Settings) -> Result<Vec<u8>> {
         server: s.server,
         policy: s.policy,
         capture: s.capture,
+        proxy_port: Some(s.proxy_port),
         adaptive: s.adaptive,
         rules: s.rules,
     };
@@ -128,6 +131,7 @@ fn load(path: &Path, current: &Settings) -> Result<Settings> {
         server: backup.server,
         policy: backup.policy,
         capture: backup.capture,
+        proxy_port: backup.proxy_port.unwrap_or(current.proxy_port),
         adaptive: backup.adaptive,
         rules: backup.rules,
         autostart: current.autostart,

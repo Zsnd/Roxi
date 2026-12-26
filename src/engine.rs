@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::Read,
-    net::{Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, TcpListener, UdpSocket},
     path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant},
@@ -105,6 +105,40 @@ fn verified_exe_in(base: &Path, tun: bool) -> Result<VerifiedRuntime> {
     })
 }
 
+#[derive(Clone, Copy)]
+pub enum Listener {
+    Configured,
+    Temporary,
+}
+
+impl Listener {
+    // Mihomo serves HTTP and SOCKS5 TCP/UDP on a single loopback port.
+    fn pair_udp(self, mut mixed: TcpListener) -> Result<(TcpListener, UdpSocket)> {
+        // Windows allocates ephemeral TCP ports independently of UDP. Only
+        // temporary checks may change ports when another process owns UDP.
+        let mut retries = match self {
+            Self::Configured => 0,
+            Self::Temporary => 4,
+        };
+        loop {
+            let addr = mixed.local_addr()?;
+            match UdpSocket::bind(addr) {
+                Ok(udp) => return Ok((mixed, udp)),
+                Err(e) if retries > 0 && e.kind() == std::io::ErrorKind::AddrInUse => {
+                    retries -= 1;
+                    mixed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                        .context("无法分配临时代理端口")?;
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!("本地代理端口 {} 的 UDP 已被占用或不可用", addr.port())
+                    });
+                }
+            }
+        }
+    }
+}
+
 pub struct Core {
     process: Managed,
     runtime: VerifiedRuntime,
@@ -136,27 +170,42 @@ fn candidate(
 }
 
 impl Core {
+    // Self-tests, soak tests and temporary cores must coexist with a running client.
     pub fn start(dir: &Path, settings: &Settings) -> Result<Self> {
-        Self::start_cancellable(dir, settings, &|| false)
+        Self::start_cancellable(dir, settings, Listener::Temporary, &|| false)
     }
 
     pub fn start_cancellable(
         dir: &Path,
         settings: &Settings,
+        listener: Listener,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Self> {
         ensure!(!cancel(), "已取消连接");
+        let requested = match listener {
+            Listener::Configured => {
+                ensure!(settings.proxy_port != 0, "本地代理端口应为 1–65535");
+                settings.proxy_port
+            }
+            Listener::Temporary => 0,
+        };
+        let mixed = TcpListener::bind((Ipv4Addr::LOCALHOST, requested)).with_context(|| {
+            if requested == 0 {
+                "无法分配临时代理端口".to_owned()
+            } else {
+                format!("本地代理端口 {requested} 已被占用或不可用，请在设置中更换")
+            }
+        })?;
+        let (mixed, udp) = listener.pair_udp(mixed)?;
+        let port = mixed.local_addr()?.port();
+        let controller = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("无法分配控制端口")?;
+        let ctl = controller.local_addr()?.port();
         let tun = settings.capture == Capture::Tun;
         let runtime = verified_exe(tun)?;
         fs::create_dir_all(dir)?;
         let work = tempfile::Builder::new()
             .prefix("session-")
             .tempdir_in(dir)?;
-        let bind = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("无法分配本机端口");
-        let mixed = bind()?;
-        let controller = bind()?;
-        let port = mixed.local_addr()?.port();
-        let ctl = controller.local_addr()?.port();
         let secret = Uuid::new_v4().simple().to_string();
         let (config, active_rules) = candidate(settings, dir, work.path(), port, ctl, &secret)?;
         let client = Client::builder()
@@ -167,7 +216,6 @@ impl Core {
             .build()?;
         Managed::launch_checked(&runtime.exe, work.path(), &config, true, cancel)?
             .wait_checked(cancel)?;
-        drop((mixed, controller));
         // v1.19.36 constructs Hysteria 2's TLS verifier while parsing, before
         // ApplyConfig installs custom CAs. Prime the trust store first. This
         // also keeps TUN off until we verify the two local listeners.
@@ -177,6 +225,7 @@ impl Core {
             "log-level":"silent", "tls":config.get("tls").cloned().unwrap_or_else(||json!({})),
             "rules":["MATCH,REJECT"]
         });
+        drop((mixed, udp, controller));
         let process =
             Managed::launch_checked(&runtime.exe, work.path(), &bootstrap, false, cancel)?;
         let mut core = Self {
