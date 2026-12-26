@@ -1,0 +1,270 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/process"
+	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/listener"
+	"github.com/metacubex/mihomo/tunnel"
+	"github.com/metacubex/mihomo/tunnel/statistic"
+)
+
+func TestSessionConstraints(t *testing.T) {
+	good := `{"external-controller":"127.0.0.1:44127","secret":"abcdefghijklmnop","tun":{"enable":true,"auto-route":true,"file-descriptor":53},"mixed-port":7890}`
+	for _, bad := range []string{"", "null", "[]", strings.Replace(good, "127.0.0.1", "0.0.0.0", 1), strings.Replace(good, "44127", "0", 1), strings.Replace(good, "abcdefghijklmnop", "", 1)} {
+		if _, err := parameters(bad, -1); err == nil {
+			t.Fatal("accepted invalid control configuration")
+		}
+	}
+	raw, err := parameters(good, -1)
+	if err != nil || raw.Tun.Enable || raw.Tun.FileDescriptor != 0 || raw.AllowLan || raw.MixedPort != 0 {
+		t.Fatal("unwanted takeover")
+	}
+	raw, err = parameters(good, 41)
+	if err != nil || !raw.Tun.Enable || raw.Tun.FileDescriptor != 41 || raw.Tun.AutoRoute || raw.Tun.AutoDetectInterface {
+		t.Fatal("fd not preserved")
+	}
+}
+
+func TestApplicationUsesPreRewriteAddress(t *testing.T) {
+	m := &C.Metadata{Type: C.TUN, NetWork: C.TCP, SrcIP: netip.MustParseAddr("198.18.0.1"), SrcPort: 12000, DstPort: 443, DstIP: netip.MustParseAddr("192.0.2.2"), RawDstAddr: &net.TCPAddr{IP: net.ParseIP("198.18.0.6"), Port: 443}}
+	proto, src, dst := flow(m)
+	if proto != 6 || src.String() != "198.18.0.1:12000" || dst.String() != "198.18.0.6:443" {
+		t.Fatal("owner lookup lost the original endpoint")
+	}
+	m.NetWork = C.UDP
+	m.RawDstAddr = &net.UDPAddr{IP: net.ParseIP("fdfe:dcba:9876::2"), Port: 53}
+	proto, _, dst = flow(m)
+	if proto != 17 || dst.String() != "[fdfe:dcba:9876::2]:53" {
+		t.Fatal("IPv6 UDP tuple")
+	}
+}
+
+type fakeApp struct {
+	approved bool
+	lastFD   int
+	released int
+}
+
+func (a *fakeApp) protect(fd int) bool                                   { a.lastFD = fd; return a.approved }
+func (a *fakeApp) release()                                              { a.released++ }
+func (a *fakeApp) packageFor(int, netip.AddrPort, netip.AddrPort) string { return "dev.example.app" }
+
+func TestProtectSockets(t *testing.T) {
+	app := &fakeApp{}
+	hooks.app = app
+	defer func() { hooks.app = nil }()
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var raw syscall.RawConn
+	if raw, err = ln.SyscallConn(); err != nil {
+		t.Fatal(err)
+	}
+	if dialer.DefaultSocketHook("tcp4", "", raw) == nil || app.lastFD == 0 {
+		t.Fatal("outbound allowed after protection was denied")
+	}
+	app.approved = true
+	if err = dialer.DefaultSocketHook("udp4", "", raw); err != nil {
+		t.Fatal(err)
+	}
+	ip := netip.MustParseAddr("198.18.0.1")
+	name, err := process.FindPackageName(&C.Metadata{Type: C.TUN, NetWork: C.TCP, SrcIP: ip, DstIP: ip.Next(), SrcPort: 12000, DstPort: 443})
+	if err != nil || name != "dev.example.app" {
+		t.Fatal("app lookup failed")
+	}
+}
+
+func TestEmbeddedLifetime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Roxi")
+	t.Cleanup(stop)
+	listen, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listen.Addr().String()
+	listen.Close()
+	const secret = "abcdefghijklmnop"
+	providers := map[string]map[string]any{}
+	rules := []string{"IP-CIDR6,fe80::/10,DIRECT,no-resolve", "DOMAIN-WILDCARD,*.example.com,DIRECT", "PROCESS-NAME,dev.example.app,HY2"}
+	if root := os.Getenv("ROXI_TEST_RULES"); root != "" {
+		snapshot := filepath.Join(dir, "rules", "builtin")
+		if err := os.MkdirAll(snapshot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, kind := range ruleFiles {
+			file := name + ".mrs"
+			buf, err := os.ReadFile(filepath.Join(root, file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(snapshot, file)
+			if err := os.WriteFile(path, buf, 0600); err != nil {
+				t.Fatal(err)
+			}
+			behavior := "domain"
+			if kind == P.IPCIDR {
+				behavior = "ipcidr"
+			}
+			providers[name] = map[string]any{"type": "file", "format": "mrs", "behavior": behavior, "path": path}
+			rules = append(rules, "RULE-SET,"+name+",DIRECT")
+		}
+		if validProviders(providers, t.TempDir()) {
+			t.Fatal("accepted rules from another home")
+		}
+	}
+	physical := []string{"192.0.2.1", "[2001:db8::1]:53"}
+	payload, err := json.Marshal(map[string]any{
+		"profile": map[string]bool{"store-selected": false, "store-fake-ip": false}, "external-controller": addr, "secret": secret, "mode": "rule",
+		"ipv6": true, "find-process-mode": "always",
+		"dns": map[string]any{"enable": true, "ipv6": true, "enhanced-mode": "fake-ip", "nameserver": []string{"https://1.1.1.1/dns-query#HY2"},
+			"fake-ip-range": "198.18.0.1/16", "fake-ip-range6": "fdfe:dcba:9876::1/64",
+			"default-nameserver": physical, "direct-nameserver": physical, "proxy-server-nameserver": physical,
+			"nameserver-policy": map[string]any{"+.lan": physical},
+		},
+		"tun":            map[string]any{"enable": true, "stack": "gvisor", "mtu": 1500, "inet6-address": []string{"fdfe:dcba:9876::1/126"}, "dns-hijack": []string{"any:53", "tcp://any:53"}},
+		"proxies":        []map[string]any{{"name": "HY2", "type": "hysteria2", "server": "127.0.0.1", "port": 443, "password": "测试🦊", "udp": true}},
+		"rule-providers": providers, "rules": append(rules, "MATCH,HY2"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{}, Timeout: time.Second * 2}
+	for i := 0; i < 3; i++ {
+		app := &fakeApp{}
+		if code := start(string(payload), dir, -1, app); code != 0 {
+			t.Fatalf("start %d", code)
+		}
+		if err := protectSocket("", "", nil); err != nil {
+			t.Fatal("self-test requires VPN protection")
+		}
+		second := &fakeApp{}
+		if start(string(payload), dir, -1, second) != 1 || second.released != 1 {
+			t.Fatal("duplicate start displaced the owner")
+		}
+		if listener.GetTunConf().Enable {
+			t.Fatal("unexpected TUN")
+		}
+		for _, row := range []struct {
+			method, path string
+			token        bool
+			want         int
+		}{
+			{"GET", "/version", true, 200}, {"GET", "/configs", true, 200}, {"GET", "/proxies/HY2", true, 200},
+			{"GET", "/connections", false, 401}, {"GET", "/connections", true, 200},
+			{"GET", "/proxies/HY2/route-observations", true, 200}, {"GET", "/restart", true, 404}, {"GET", "/storage", true, 404},
+			{"GET", "/proxies/DIRECT", true, 404}, {"GET", "/proxies/HY2/delay", true, 400},
+			{"PUT", "/proxies/HY2/route-choices", true, 400}, {"POST", "/proxies/HY2/route-test", true, 400},
+			{"POST", "/proxies/HY2/handshake", false, 401},
+			{"PUT", "/configs", true, 405},
+		} {
+			req, _ := http.NewRequest(row.method, "http://"+addr+row.path, nil)
+			if row.token {
+				req.Header.Set("Authorization", "Bearer "+secret)
+			}
+			r, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(r.Body)
+			r.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.StatusCode != row.want {
+				t.Fatalf("%s %s: %d", row.method, row.path, r.StatusCode)
+			}
+			if row.path == "/connections" && row.token {
+				var value map[string]any
+				if err := json.Unmarshal(data, &value); err != nil {
+					t.Fatal(err)
+				}
+				for _, key := range []string{"proxyUploadTotal", "proxyDownloadTotal", "directUploadTotal", "directDownloadTotal", "uploadTotal", "downloadTotal"} {
+					if value[key] != float64(0) {
+						t.Fatalf("missing or nonzero %s", key)
+					}
+				}
+			}
+		}
+		if len(providers) > 0 {
+			current := tunnel.RoxiSnapshot().Generation + 1
+			choices := func(gen uint64, want int) {
+				body := fmt.Sprintf(`{"generation":%d,"automatic":true,"choices":[]}`, gen)
+				req, _ := http.NewRequest("PUT", "http://"+addr+"/proxies/HY2/route-choices", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+secret)
+				r, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.Body.Close()
+				if r.StatusCode != want {
+					t.Fatalf("generation %d: %d", gen, r.StatusCode)
+				}
+			}
+			choices(current, 204)
+			resetNetwork()
+			choices(current, 409)
+			choices(current+1, 204)
+		}
+		statistic.DefaultManager.PushUploaded(42)
+		resetNetwork()
+		if up, _ := statistic.DefaultManager.Total(); up != 42 {
+			t.Fatal("reset lost traffic")
+		}
+		if i == 0 {
+			for _, pool := range service.pools {
+				if pool == nil {
+					t.Fatal("missing dual-stack fake-IP pool")
+				}
+				pool.Lookup("before.example")
+			}
+			old := service.pools
+			pauseForReload()
+			if app.released != 1 || service.listener != nil {
+				t.Fatal("pause kept live resources")
+			}
+			app = &fakeApp{}
+			if code := start(string(payload), dir, -1, app); code != 0 {
+				t.Fatalf("reload %d", code)
+			}
+			for j, pool := range service.pools {
+				ip := old[j].Lookup("before.example")
+				if pool.Lookup("another.example") == ip {
+					t.Fatal("reassigned active fake address")
+				}
+				if host, ok := pool.LookBack(ip); !ok || host != "before.example" {
+					t.Fatal("lost fake address on reload")
+				}
+			}
+		}
+		stop()
+		stop()
+		if service.pools[0] != nil || service.pools[1] != nil {
+			t.Fatal("stop retained DNS mapping")
+		}
+		if app.released != 1 {
+			t.Fatal("callback reference leak")
+		}
+		l, err := net.Listen("tcp4", addr)
+		if err != nil {
+			t.Fatal("controller still bound")
+		}
+		l.Close()
+	}
+}
