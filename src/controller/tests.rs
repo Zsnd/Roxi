@@ -2,6 +2,37 @@ use super::*;
 use crate::traffic::Split;
 
 #[test]
+fn queued_edits_preserve_the_saved_proxy_port_and_reject_conflicts() -> Result<()> {
+    let base = Settings::default();
+    let current = Settings {
+        proxy_port: 7891,
+        ..base.clone()
+    };
+    let other = Settings {
+        autostart: true,
+        ..base.clone()
+    };
+    for action in [Action::Save(other.clone()), Action::SaveAndConnect(other)] {
+        let resolved = Request::edit(action, &base).resolve(&current, false)?;
+        let (Action::Save(saved) | Action::SaveAndConnect(saved)) = resolved else {
+            panic!("unexpected action");
+        };
+        assert!(saved.autostart);
+        assert_eq!(saved.proxy_port, 7891);
+    }
+    let conflicting = Settings {
+        proxy_port: 8080,
+        ..base.clone()
+    };
+    assert!(
+        Request::edit(Action::Save(conflicting), &base)
+            .resolve(&current, false)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn queued_save_cannot_discard_a_confirmation_or_restore_stale_options() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (tx, _rx) = mpsc::channel();
@@ -366,6 +397,7 @@ fn manual_and_login_resume_require_a_successful_start_but_only_login_requires_au
         autostart: true,
         was_running: true,
         adaptive: false,
+        proxy_port: 17890,
         server: Some(parse_link("hy2://fixture@example.org")?),
         capture: Capture::Tun,
         policy: Policy::Global,

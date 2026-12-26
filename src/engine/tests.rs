@@ -9,6 +9,54 @@ use std::{
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[test]
+fn temporary_proxy_port_retries_when_only_udp_is_occupied() -> Result<()> {
+    let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let addr = tcp.local_addr()?;
+    let _occupied = UdpSocket::bind(addr)?;
+    let (tcp, udp) = Listener::Temporary.pair_udp(tcp)?;
+    assert_ne!(tcp.local_addr()?, addr);
+    assert_eq!(tcp.local_addr()?, udp.local_addr()?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Uses only a temporary local listener and the staged core"]
+fn proxy_port_is_honored_and_conflicts_never_fall_back() -> Result<()> {
+    let dir = TempDir::new()?;
+    let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = tcp.local_addr()?.port();
+    let s = Settings {
+        proxy_port: port,
+        policy: Policy::Direct,
+        ..settings()
+    };
+    let start = || crate::session::trial(dir.path(), &s, &|| false);
+    let error = start()
+        .err()
+        .expect("occupied TCP port must prevent startup");
+    assert!(error.to_string().contains(&port.to_string()));
+    drop(tcp);
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, port))?;
+    let error = start()
+        .err()
+        .expect("occupied UDP port must prevent startup");
+    assert!(error.to_string().contains(&port.to_string()));
+    drop(udp);
+    let mut core = start()?;
+    assert_eq!(core.port(), port);
+    assert_ne!(core.ctl, port);
+    let mut preview = crate::session::preview_change(dir.path(), &s, &|| false)?;
+    assert_ne!(preview.port(), port);
+    assert!(preview.alive() && core.alive());
+    core.reload(&s)?;
+    assert_eq!(core.port(), port);
+    preview.stop();
+    core.stop();
+    assert_eq!(start()?.port(), port);
+    Ok(())
+}
+
+#[test]
 #[ignore = "Uses isolated copies of the staged core and Wintun, never starts them"]
 fn verified_runtime_stays_pinned_until_the_last_consumer_exits() -> Result<()> {
     let temp = TempDir::new()?;

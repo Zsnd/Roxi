@@ -1134,6 +1134,68 @@ fn title_bar_admin_navigation_and_startup_stay_clickable_at_minimum_width() {
 }
 
 #[test]
+fn proxy_port_editor_validates_and_tracks_saved_settings() {
+    let mut w = Window::new(themes().0, 530., 500.);
+    w.host.snapshot.settings.server = Some(parse_link("hy2://test@example.org:443").unwrap());
+    w.host.snapshot.settings.autostart = true;
+    w.click("设置");
+    w.click("更新与维护");
+    w.controls_fit(&["本地代理端口", "保存端口"]);
+    let port = |w: &Window| {
+        w.ctx.accessibility().nodes.iter().find_map(|(_, n)| {
+            (n.label() == Some("本地代理端口")).then(|| n.value().unwrap_or_default().to_owned())
+        })
+    };
+    assert_eq!(port(&w).as_deref(), Some("5678"));
+    for value in ["0", "65536", "12a", "7891"] {
+        w.click("本地代理端口");
+        w.ctx.input.push_key(cpui::Key::SelectAll);
+        w.draw();
+        w.ctx.input.text = value.into();
+        w.draw();
+        w.click("保存端口");
+        if value != "7891" {
+            assert!(w.host.actions.is_empty());
+            assert!(w.host.view.notice.is_some());
+        }
+    }
+    let [Action::Save(next)] = w.host.actions.as_slice() else {
+        panic!("expected one valid port change");
+    };
+    let expected = Settings {
+        proxy_port: 7891,
+        ..w.host.snapshot.settings.clone()
+    };
+    assert!(*next == expected);
+    let saved = next.clone();
+    w.host.snapshot.error = true;
+    w.draw();
+    assert_eq!(port(&w).as_deref(), Some("7891"));
+    w.host.snapshot.restored_id += 1;
+    w.draw();
+    w.draw();
+    assert_eq!(port(&w).as_deref(), Some("5678"));
+    w.host.snapshot.settings = saved;
+    w.draw();
+    w.draw();
+    assert_eq!(port(&w).as_deref(), Some("7891"));
+}
+
+#[test]
+fn proxy_port_is_read_only_while_running() {
+    let mut w = Window::new(themes().1, 530., 500.);
+    w.host.snapshot.connected = true;
+    w.click("设置");
+    w.click("更新与维护");
+    let labels = ui_texts(&w);
+    assert!(labels.contains(&"127.0.0.1:5678".into()));
+    assert!(labels.contains(&"停止后可修改".into()));
+    assert!(!labels.contains(&"本地代理端口".into()));
+    assert!(!labels.contains(&"保存端口".into()));
+    assert!(w.host.actions.is_empty());
+}
+
+#[test]
 fn maintenance_controls_stay_off_home_and_fit_both_themes() {
     for (theme, width) in [
         (themes().0, 530.),

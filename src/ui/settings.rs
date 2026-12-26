@@ -385,6 +385,64 @@ impl UiState {
             });
     }
 
+    fn local_proxy(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
+        let saved = state.settings.proxy_port;
+        let locked = state.busy || state.connecting || state.recovery || state.app_update.busy();
+        ui.card().rounded(14).p(CARD_PADDING).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.column().gap(2).children(|ui| {
+                    ui.heading("本地代理");
+                    ui.text("HTTP / SOCKS5").text_sm().muted();
+                });
+                ui.spacer();
+                if state.connected {
+                    self.proxy_port_draft = None;
+                    ui.text(format!("127.0.0.1:{saved}")).font_medium();
+                    ui.text("停止后可修改").text_sm().muted();
+                    return;
+                }
+                // Keep failed edits until the controller publishes a different port.
+                let draft = self
+                    .proxy_port_draft
+                    .get_or_insert_with(|| (saved, saved.to_string()));
+                if draft.0 != saved {
+                    *draft = (saved, saved.to_string());
+                }
+                ui.text("127.0.0.1:");
+                let changed = ui.key(saved, |ui| {
+                    ui.text_input(&mut draft.1)
+                        .aria_label("本地代理端口")
+                        .w(78)
+                        .disabled(locked)
+                        .changed()
+                });
+                if changed {
+                    self.notice = None;
+                }
+                let input = draft.1.trim();
+                let port = input
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0 && input.bytes().all(|b| b.is_ascii_digit()));
+                if ui
+                    .button("保存端口")
+                    .outline()
+                    .disabled(locked || port == Some(saved))
+                    .clicked()
+                {
+                    if let Some(proxy_port) = port {
+                        send(Action::Save(Settings {
+                            proxy_port,
+                            ..state.settings.clone()
+                        }));
+                    } else {
+                        self.notice = Some("本地代理端口应为 1–65535 之间的数字".into());
+                    }
+                }
+            });
+        });
+    }
+
     pub(super) fn network(
         &mut self,
         ui: &mut Ui<'_>,
@@ -460,6 +518,9 @@ impl UiState {
                     .when(state.update_issue.is_none(), |t| t.muted());
             }
         });
+        if !state.repair_only {
+            self.local_proxy(ui, state, send);
+        }
         ui.card().rounded(14).p(CARD_PADDING).gap(8).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.heading(concat!("Roxi v", env!("CARGO_PKG_VERSION")));

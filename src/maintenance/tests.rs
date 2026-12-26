@@ -21,6 +21,7 @@ fn fixture() -> Settings {
             enabled: true,
         }],
         capture: Capture::Tun,
+        proxy_port: 7891,
         policy: Policy::Global,
         adaptive: false,
         autostart: true,
@@ -113,6 +114,11 @@ fn backup_protects_credentials_and_preserves_local_startup_and_stats() -> Result
     expected.was_running = false;
     assert!(restored == expected);
     assert!(load(&path, &saved)? == saved);
+    let mut legacy: serde_json::Value = serde_json::from_slice(&platform::unprotect(&data)?)?;
+    legacy.as_object_mut().unwrap().remove("proxy_port");
+    fs::write(&path, platform::protect(&serde_json::to_vec(&legacy)?)?)?;
+    assert_eq!(load(&path, &saved)?.proxy_port, saved.proxy_port);
+    assert_eq!(load(&path, &current)?.proxy_port, 5678);
     assert_eq!(fs::read(&stats)?, counts);
     Ok(())
 }
@@ -177,13 +183,14 @@ fn rejects_unknown_formats_missing_node_and_conflicting_or_invalid_settings() ->
     let original: serde_json::Value = serde_json::from_slice(&plain)?;
     assert_eq!(original["format"], FORMAT);
     assert!(original.get("autostart").is_none() && original.get("was_running").is_none());
-    for case in 0..5 {
+    for case in 0..6 {
         let mut edited = original.clone();
         match case {
             0 => edited["format"] = "Roxi/config/unsupported".into(),
             1 => edited["server"]["password"] = "".into(),
             2 => edited["rules"] = serde_json::json!([original["rules"][0], original["rules"][0]]),
             3 => edited["was_running"] = true.into(),
+            4 => edited["proxy_port"] = 0.into(),
             _ => {
                 edited.as_object_mut().unwrap().remove("server");
             }

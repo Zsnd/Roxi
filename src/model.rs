@@ -81,6 +81,8 @@ impl Default for Rule {
         }
     }
 }
+pub const DEFAULT_PROXY_PORT: u16 = 5678;
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -88,6 +90,7 @@ pub struct Settings {
     pub policy: Policy,
     pub adaptive: bool,
     pub capture: Capture,
+    pub proxy_port: u16,
     pub rules: Vec<Rule>,
     pub autostart: bool,
     // Last successful start or explicit stop, independent of shutdown cleanup.
@@ -100,6 +103,7 @@ impl Default for Settings {
             policy: Policy::Rule,
             adaptive: true,
             capture: Capture::System,
+            proxy_port: DEFAULT_PROXY_PORT,
             rules: vec![],
             autostart: false,
             was_running: false,
@@ -626,6 +630,7 @@ impl Settings {
         self.normalized().map(drop)
     }
     pub fn normalized(&self) -> Result<Self> {
+        ensure!(self.proxy_port != 0, "本地代理端口应为 1–65535");
         let mut normalized = self.clone();
         normalized.server = self.server.as_ref().map(Server::normalized).transpose()?;
         let mut seen = HashSet::new();

@@ -832,6 +832,10 @@ impl Worker {
     fn change(&mut self, mut next: Settings, epoch: u64, confirmed: bool) -> Result<()> {
         let old = self.s.settings.clone();
         let running = self.session.is_some();
+        ensure!(
+            !running || old.proxy_port == next.proxy_port,
+            "请先停止代理，再修改本地端口"
+        );
         ensure!(!running || next.server.is_some(), "请先断开，再删除服务器");
         // A form may have been opened before the latest start/stop. Never
         // promote a stale copy or silently start a replacement server.
@@ -839,6 +843,7 @@ impl Worker {
             || (old.was_running
                 && next.server.is_some()
                 && old.server == next.server
+                && old.proxy_port == next.proxy_port
                 && old.capture == next.capture);
         let switching = running && old.capture != next.capture;
         let refresh = running
@@ -849,7 +854,7 @@ impl Worker {
                 || (old.policy == Policy::Direct && next.policy != Policy::Direct));
         let mut tested = if check {
             let cancel = || self.flags.epoch.load(Ordering::Acquire) != epoch;
-            Some(session::trial(&self.dir, &next, &cancel)?)
+            Some(session::preview_change(&self.dir, &next, &cancel)?)
         } else {
             None
         };

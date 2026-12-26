@@ -1,4 +1,23 @@
 use super::*;
+
+#[test]
+fn proxy_port_defaults_for_legacy_settings_and_round_trips() {
+    let old: Settings = serde_json::from_str(r#"{"policy":"Rule","was_running":true}"#).unwrap();
+    assert_eq!(old.proxy_port, 5678);
+    assert!(old.was_running);
+    for port in [1, 10808, 65535] {
+        let s: Settings = serde_json::from_value(serde_json::json!({"proxy_port":port})).unwrap();
+        assert_eq!(
+            serde_json::to_value(s.normalized().unwrap()).unwrap()["proxy_port"],
+            port
+        );
+    }
+    for value in [0, -1, 65536] {
+        let s = serde_json::from_value::<Settings>(serde_json::json!({"proxy_port":value}));
+        assert!(!s.is_ok_and(|s| s.validate().is_ok()));
+    }
+}
+
 #[test]
 fn existing_profiles_enable_adaptive_by_default_but_respect_opt_out() {
     let mut profile: Settings =
