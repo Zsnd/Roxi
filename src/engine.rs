@@ -1,0 +1,578 @@
+//! Private Mihomo controller. All network calls are blocking and belong on
+//! the application worker, never the CPUI thread.
+mod config;
+mod process;
+mod rules;
+#[cfg(test)]
+mod tests;
+
+use crate::model::{Capture, Connection, Exit, Policy, Settings};
+use crate::traffic::{Split, Stats};
+use anyhow::{Context, Result, bail, ensure};
+use process::Managed;
+use reqwest::{
+    StatusCode,
+    blocking::{Client, RequestBuilder},
+    redirect::Policy as RedirectPolicy,
+};
+pub use rules::{last_publication, last_update, rules_version, update_rules};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::Read,
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+const EXE_HASH: &str = "1a802964564bfe1efb5f49f346e96c2855a26d8380d8d965ebc76666fb06117e";
+const DLL_HASH: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
+// Same target as v2rayN's default real connection test. Never use a URL
+// taken from an imported profile or an earlier version's settings.
+const EXIT_TEST_URL: &str = "https://www.google.com/generate_204";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExitTestError {
+    Timeout,
+    Failed,
+}
+
+fn runtime() -> PathBuf {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(exe) = std::env::current_exe().ok() else {
+        return project.join("runtime");
+    };
+    let local = exe.with_file_name("runtime");
+    if !local.is_dir() && (cfg!(test) || exe.starts_with(project.join("target"))) {
+        return project.join("runtime");
+    }
+    local
+}
+
+fn verify(path: &Path, hash: &str) -> Result<()> {
+    let mut file = File::open(path).context("找不到运行文件，请运行 scripts/prepare-core.ps1")?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0_u8; 128 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    ensure!(
+        format!("{:x}", hasher.finalize()) == hash,
+        "运行文件校验失败，请重新准备 Roxi 运行包"
+    );
+    Ok(())
+}
+
+fn verified_exe(tun: bool) -> Result<PathBuf> {
+    let base = runtime();
+    let exe = base.join("mihomo.exe");
+    verify(&exe, EXE_HASH).context("Roxi 专用 Mihomo 核心缺失或已损坏")?;
+    let dll = base.join("wintun.dll");
+    if tun || dll.exists() {
+        verify(&dll, DLL_HASH).context("Wintun 缺失或已损坏")?;
+    }
+    Ok(exe)
+}
+
+pub struct Core {
+    process: Managed,
+    dir: PathBuf,
+    work: TempDir,
+    port: u16,
+    ctl: u16,
+    secret: String,
+    client: Client,
+    config: Value,
+    active_rules: Option<String>,
+    tun: bool,
+    stopped: bool,
+}
+
+fn candidate(
+    settings: &Settings,
+    dir: &Path,
+    work: &Path,
+    port: u16,
+    ctl: u16,
+    key: &str,
+) -> Result<(Value, Option<String>)> {
+    let (files, version) = (settings.policy == Policy::Rule)
+        .then(|| rules::stage(dir, work))
+        .transpose()?
+        .unzip();
+    Ok((config::build(settings, port, ctl, key, files)?, version))
+}
+
+impl Core {
+    pub fn start(dir: &Path, settings: &Settings) -> Result<Self> {
+        Self::start_cancellable(dir, settings, &|| false)
+    }
+
+    pub fn start_cancellable(
+        dir: &Path,
+        settings: &Settings,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        ensure!(!cancel(), "已取消连接");
+        let tun = settings.capture == Capture::Tun;
+        let exe = verified_exe(tun)?;
+        fs::create_dir_all(dir)?;
+        let work = tempfile::Builder::new()
+            .prefix("session-")
+            .tempdir_in(dir)?;
+        let bind = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("无法分配本机端口");
+        let mixed = bind()?;
+        let controller = bind()?;
+        let port = mixed.local_addr()?.port();
+        let ctl = controller.local_addr()?.port();
+        let secret = Uuid::new_v4().simple().to_string();
+        let (config, active_rules) = candidate(settings, dir, work.path(), port, ctl, &secret)?;
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(RedirectPolicy::none())
+            .connect_timeout(Duration::from_secs(1))
+            .timeout(Duration::from_secs(3))
+            .build()?;
+        Managed::launch_checked(&exe, work.path(), &config, true, cancel)?.wait_checked(cancel)?;
+        drop((mixed, controller));
+        // v1.19.36 constructs Hysteria 2's TLS verifier while parsing, before
+        // ApplyConfig installs custom CAs. Prime the trust store first. This
+        // also keeps TUN off until we verify the two local listeners.
+        let bootstrap = json!({
+            "mixed-port":port, "external-controller":config["external-controller"],
+            "secret":secret, "bind-address":"127.0.0.1", "allow-lan":false,
+            "log-level":"silent", "tls":config.get("tls").cloned().unwrap_or_else(||json!({})),
+            "rules":["MATCH,REJECT"]
+        });
+        let process = Managed::launch_checked(&exe, work.path(), &bootstrap, false, cancel)?;
+        let mut core = Self {
+            process,
+            dir: dir.to_owned(),
+            work,
+            port,
+            ctl,
+            secret,
+            client,
+            config,
+            active_rules,
+            tun,
+            stopped: false,
+        };
+        core.wait_ready(cancel)?;
+        core.apply(&core.config)?;
+        Ok(core)
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> RequestBuilder {
+        self.client
+            .request(method, format!("http://127.0.0.1:{}{path}", self.ctl))
+            .bearer_auth(&self.secret)
+    }
+    fn get(&self, path: &str) -> Result<Value> {
+        Ok(self
+            .request(reqwest::Method::GET, path)
+            .send()?
+            .error_for_status()?
+            .json()?)
+    }
+
+    fn wait_ready(&mut self, cancel: &dyn Fn() -> bool) -> Result<()> {
+        let deadline = self.process.deadline();
+        while Instant::now() < deadline {
+            ensure!(!cancel(), "已取消连接");
+            ensure!(self.alive(), "Mihomo 启动失败，请检查本地端口与配置");
+            if self.process.owns_ports(self.port, self.ctl)? {
+                let version = self.get("/version").context("核心身份验证失败")?;
+                ensure!(version["version"] == "v1.19.36-roxi.1", "核心版本不匹配");
+                return Ok(());
+            }
+            sleep(Duration::from_millis(75));
+        }
+        bail!("核心启动超时，未能确认本机端口归属")
+    }
+
+    fn check_applied(&self, config: &Value) -> Result<()> {
+        let live = self.get("/configs")?;
+        ensure!(
+            live["mixed-port"] == self.port && live["allow-lan"] == false,
+            "本机代理端口异常"
+        );
+        if self.tun {
+            ensure!(
+                live["tun"]["enable"] == true && live["tun"]["device"] == "Roxi",
+                "TUN 设备未启用，请检查管理员权限和 VPN 冲突"
+            );
+        }
+        if config["rule-providers"]["cn-ip"].is_object() {
+            let loaded = self.get("/providers/rules")?;
+            for provider in &rules::PROVIDERS {
+                let category = provider.id;
+                ensure!(
+                    loaded["providers"][category]["ruleCount"]
+                        .as_u64()
+                        .unwrap_or_default()
+                        > 0,
+                    "核心未能载入有效的 {category} 规则"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn active_rules(&self) -> Option<&str> {
+        self.active_rules.as_deref()
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+    pub fn alive(&mut self) -> bool {
+        !self.stopped && self.process.running()
+    }
+
+    pub fn check_node(&self) -> Result<()> {
+        self.prepare_node_check()?()
+    }
+
+    pub fn prepare_node_check(&self) -> Result<impl FnOnce() -> Result<()> + Send + use<>> {
+        ensure!(self.config["proxies"][0]["name"] == "HY2", "请先添加服务器");
+        let request = self
+            .request(reqwest::Method::POST, "/proxies/HY2/handshake")
+            .timeout(Duration::from_secs(10));
+        Ok(move || {
+            let response = request
+                .send()
+                .map_err(|_| anyhow::anyhow!("无法读取节点状态，请确认核心仍在运行"))?;
+            match response.status() {
+                StatusCode::NO_CONTENT => Ok(()),
+                StatusCode::GATEWAY_TIMEOUT => bail!("连接节点超时，请检查地址、端口和 UDP 网络"),
+                StatusCode::SERVICE_UNAVAILABLE => bail!("无法连接节点，请检查网络、密码和证书"),
+                _ => bail!("核心无法检查节点，请确认使用配套的 Roxi 核心"),
+            }
+        })
+    }
+
+    pub fn prepare_exit_test(&self) -> impl FnOnce() -> Result<u16, ExitTestError> + Send + use<> {
+        self.exit_test_for(EXIT_TEST_URL)
+    }
+
+    fn exit_test_for(
+        &self,
+        url: &str,
+    ) -> impl FnOnce() -> Result<u16, ExitTestError> + Send + use<> {
+        use ExitTestError::{Failed, Timeout};
+        let url = url.to_owned();
+        // Test the named outbound, bypassing local routing and the mixed
+        // port. The probe must neither go DIRECT nor inflate user traffic.
+        let delay = self
+            .request(reqwest::Method::GET, "/proxies/HY2/delay")
+            .query(&[
+                ("url", url.as_str()),
+                ("timeout", "5000"),
+                ("expected", "204"),
+            ])
+            .timeout(Duration::from_secs(6));
+        let state = self.request(reqwest::Method::GET, "/proxies/HY2");
+        move || {
+            let response = delay
+                .send()
+                .map_err(|e| if e.is_timeout() { Timeout } else { Failed })?;
+            if response.status() == StatusCode::GATEWAY_TIMEOUT {
+                return Err(Timeout);
+            }
+            let read = |response: reqwest::blocking::Response| {
+                response.error_for_status()?.json::<Value>()
+            };
+            let data = read(response).map_err(|_| Failed)?;
+            let ms = data["delay"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|ms| *ms > 0)
+                .ok_or(Failed)?;
+            // Mihomo v1.19.36 checks the expected status in its per-URL
+            // history. The /delay response alone accepts any HTTP status.
+            let proxy = state.send().and_then(read).map_err(|_| Failed)?;
+            if proxy["extra"][&url]["alive"] != true {
+                return Err(Failed);
+            }
+            Ok(ms)
+        }
+    }
+
+    pub fn final_stats(&self) -> Result<Stats> {
+        self.read_stats(Duration::from_millis(300))
+    }
+
+    pub fn stats(&self) -> Result<Stats> {
+        self.read_stats(Duration::from_secs(3))
+    }
+
+    /// Invalidate exactly the currently published generation. A PUT already
+    /// in flight may arrive later, but cannot revive an older generation.
+    pub fn prepare_network_revoke(&self, generation: u64) -> impl FnOnce() + Send + use<> {
+        let req = self
+            .request(reqwest::Method::PUT, "/proxies/HY2/route-choices")
+            .timeout(Duration::from_secs(1))
+            .json(&json!({"generation":generation + 1,"choices":[]}));
+        move || {
+            // The controller independently confirms the empty publication
+            // or stops the core on its next tick, including on a lost reply.
+            let _ = req.send();
+        }
+    }
+
+    // The monitor may have sealed this generation first. Repeating the same
+    // drain returns the old generation's withdrawals without re-enabling it.
+    pub fn revoke_choices(&self, generation: u64) -> Result<Vec<crate::adaptive::Target>> {
+        #[derive(serde::Deserialize)]
+        struct Receipt {
+            generation: u64,
+            revoked: Vec<crate::adaptive::Target>,
+        }
+        let receipt: Receipt = self
+            .request(reqwest::Method::PUT, "/proxies/HY2/route-choices")
+            .timeout(Duration::from_millis(750))
+            .json(&json!({"generation":generation + 1,"choices":[],"drain":true}))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        ensure!(receipt.generation == generation, "核心返回了过期的分流状态");
+        Ok(receipt.revoked)
+    }
+
+    pub fn apply_choices(&self, lab: &crate::adaptive::Lab) -> Result<()> {
+        self.request(reqwest::Method::PUT, "/proxies/HY2/route-choices")
+            .timeout(Duration::from_secs(1))
+            .json(&json!({"generation":lab.generation,"automatic":lab.active(),"choices":lab.choices(),"remembered":lab.seeds()}))
+            .send()?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub fn observations(&self) -> Result<crate::adaptive::Report> {
+        Ok(self
+            .request(reqwest::Method::GET, "/proxies/HY2/route-observations")
+            .timeout(Duration::from_millis(900))
+            .send()?
+            .error_for_status()?
+            .json()?)
+    }
+
+    pub fn prepare_route_test(
+        &self,
+        job: &crate::adaptive::Job,
+    ) -> impl FnOnce() -> Option<crate::adaptive::Pair> + Send + use<> {
+        let req = self
+            .request(reqwest::Method::POST, "/proxies/HY2/route-test")
+            .timeout(Duration::from_secs(7))
+            .json(
+                &json!({"generation":job.generation,"connectionId":job.id,"host":job.target.host}),
+            );
+        // Expired event, stale generation or busy detector is not a failed path.
+        move || req.send().ok()?.error_for_status().ok()?.json().ok()
+    }
+
+    fn read_stats(&self, timeout: Duration) -> Result<Stats> {
+        let json: Value = self
+            .request(reqwest::Method::GET, "/connections")
+            .timeout(timeout)
+            .send()?
+            .error_for_status()?
+            .json()?;
+        // These counters are incremented by the core, even for connections
+        // that never appear in an active-connection poll.
+        let count = |key: &str| json[key].as_u64().context("核心缺少分流统计");
+        let up = Split::new(
+            count("uploadTotal")?,
+            count("proxyUploadTotal")?,
+            count("directUploadTotal")?,
+        )?;
+        let down = Split::new(
+            count("downloadTotal")?,
+            count("proxyDownloadTotal")?,
+            count("directDownloadTotal")?,
+        )?;
+        let mut active: Vec<_> = json["connections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect();
+        active.sort_unstable_by_key(|v| std::cmp::Reverse(v["start"].as_str().unwrap_or_default()));
+        let items = active.into_iter().filter_map(connection).collect();
+        Ok((up, down, items))
+    }
+
+    fn apply(&self, cfg: &Value) -> Result<()> {
+        self.request(reqwest::Method::PUT, "/configs?force=false")
+            .timeout(Duration::from_secs(12))
+            .json(&json!({"payload":serde_json::to_string(cfg)?}))
+            .send()?
+            .error_for_status()?;
+        self.check_applied(cfg)
+    }
+
+    fn replace(&self, cfg: &Value, trust_changed: bool) -> Result<()> {
+        if trust_changed {
+            // A change of issuer must never reuse the previous server's trust.
+            let mut staging = cfg.clone();
+            staging["proxies"] = json!([]);
+            staging["rules"] = json!(["MATCH,REJECT"]);
+            staging["rule-providers"] = json!({});
+            if self.tun {
+                staging["dns"]["nameserver"] = json!(["system://"]);
+            }
+            self.apply(&staging)?;
+        }
+        self.apply(cfg)
+    }
+
+    pub fn reload(&mut self, settings: &Settings) -> Result<()> {
+        ensure!(
+            self.tun == (settings.capture == Capture::Tun),
+            "切换接管方式需要重启核心"
+        );
+        let (cfg, version) = candidate(
+            settings,
+            &self.dir,
+            self.work.path(),
+            self.port,
+            self.ctl,
+            &self.secret,
+        )?;
+        if cfg == self.config && self.alive() {
+            ensure!(
+                self.process.owns_ports(self.port, self.ctl)?,
+                "控制端口已失效"
+            );
+            self.check_applied(&cfg)?;
+            self.active_rules = version;
+            return Ok(());
+        }
+        let exe = verified_exe(self.tun)?;
+        Managed::launch(&exe, self.work.path(), &cfg, true)?.expect_success()?;
+        ensure!(
+            self.process.owns_ports(self.port, self.ctl)?,
+            "控制端口已失效"
+        );
+        let trust_changed = self.config["tls"] != cfg["tls"];
+        if let Err(e) = self.replace(&cfg, trust_changed) {
+            if self.replace(&self.config, trust_changed).is_err() {
+                self.stop();
+                bail!("新旧配置均无法应用，已停止核心，请恢复网络");
+            }
+            return Err(e).context("新配置应用失败，已恢复原配置");
+        }
+        self.config = cfg;
+        self.active_rules = version;
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        if self.tun
+            && self.process.running()
+            && self
+                .process
+                .owns_ports(self.port, self.ctl)
+                .unwrap_or(false)
+        {
+            // Let Mihomo release Wintun, interface DNS, routes and WFP filters
+            // before terminating the process. The platform module checks residuals.
+            let _ = self
+                .request(reqwest::Method::PATCH, "/configs")
+                .json(&json!({"tun":{"enable":false}}))
+                .send();
+        }
+        self.process.terminate();
+        self.stopped = true;
+    }
+}
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
+fn connection(item: &Value) -> Option<Connection> {
+    let metadata = &item["metadata"];
+    // The core exposes internal DNS trackers but excludes them from its totals.
+    if metadata["type"]
+        .as_str()
+        .is_some_and(|t| t.eq_ignore_ascii_case("Inner"))
+    {
+        return None;
+    }
+    let exit = match item["chains"][0].as_str() {
+        Some("HY2") => Some(Exit::Proxy),
+        Some("DIRECT") => Some(Exit::Direct),
+        _ => None,
+    };
+    let port = &metadata["destinationPort"];
+    let host = metadata["host"].as_str().unwrap_or_default();
+    let ip = metadata["destinationIP"].as_str().unwrap_or_default();
+    let process = ["processPath", "process"]
+        .into_iter()
+        .filter_map(|k| metadata[k].as_str())
+        .find(|v| !v.is_empty())
+        .unwrap_or("未知");
+    let chain = item["chains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|c| match c {
+            "DIRECT" => "直连",
+            "HY2" => "代理 · Hysteria 2",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" → ");
+    let payload = item["rulePayload"].as_str().unwrap_or_default();
+    let kind = item["rule"].as_str().unwrap_or_default();
+    let rule = match (kind, payload) {
+        ("RuleSet", "cn-domain") => "国内域名".to_owned(),
+        ("RuleSet", "microsoft-cn") => "微软国内服务".to_owned(),
+        ("RuleSet", "apple-cn") => "苹果国内服务".to_owned(),
+        ("RuleSet", "gfw") => "GFWList".to_owned(),
+        ("RuleSet", "openai") => "OpenAI".to_owned(),
+        ("RuleSet", "github") => "GitHub".to_owned(),
+        ("RuleSet", "cn-ip") => "国内 IP".to_owned(),
+        ("DomainWildcard", p) => format!("域名通配符 {p}"),
+        ("Match", "roxi-adaptive") => "自适应直连".to_owned(),
+        ("Match", _) => "默认出口".to_owned(),
+        ("", _) => "未知".to_owned(),
+        (_, p) => format!("{kind} {p}"),
+    };
+    Some(Connection {
+        id: item["id"].as_str()?.into(),
+        matched_default: kind == "Match" && payload.is_empty(),
+        port: port
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .or_else(|| port.as_str()?.parse().ok())
+            .unwrap_or_default(),
+        exit,
+        uploaded: item["upload"].as_u64().unwrap_or_default(),
+        downloaded: item["download"].as_u64().unwrap_or_default(),
+        active: true,
+        host: host.into(),
+        ip: ip.into(),
+        process: process.into(),
+        network: metadata["network"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_uppercase(),
+        chain,
+        rule,
+    })
+}

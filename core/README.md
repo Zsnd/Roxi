@@ -1,0 +1,54 @@
+# Mihomo for Roxi
+
+Roxi uses a modified build of [MetaCubeX/mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36).
+The changes in `v1.19.36-roxi.1` are dated 2026-12-26. The upstream [license](LICENSE) applies.
+
+## Changes
+
+- `tunnel/statistic/` counts TCP and UDP bytes by actual exit, including
+  short-lived connections. TUN UDP mappings also distinguish destinations.
+- `hub/route/proxies.go` adds the authenticated local endpoint
+  `POST /proxies/HY2/handshake`. It opens and closes a stream on the authenticated
+  Hysteria 2 session without sending a request or a target address. It may reuse
+  an existing session.
+- `tunnel/roxi_adaptive.go` limits automatic learning to eligible TCP connections
+  that reach the final `MATCH,HY2` in rule mode. User rules and remote lists take
+  priority. HTTPS can use independent TLS probes. HTTP and IP literals rely on
+  application traffic. DNS-based direct routing requires every public answer to
+  match a direct rule.
+- `tunnel/roxi_memory.go` keeps up to 64 confirmed preferences separately from
+  128 observation slots. The controller scopes them to a network and node.
+  Address changes and repeated failures invalidate direct choices. The core
+  returns pending withdrawals to the controller when a session closes.
+- `tunnel/roxi_recheck.go` can use a single future connection to compare HY2
+  performance after sustained slow downloads. It never replays requests,
+  launches background downloads or moves existing connections.
+
+## Build from source
+
+In the Roxi repository, run `pwsh -File scripts/build-core.ps1`. This downloads
+the pinned upstream archive and Go toolchain into the workspace if absent, copies
+the listed Go overlay files into the unpacked source tree, and verifies the build.
+The Roxi runtime includes the resulting source tree as `mihomo-source.tar.gz`,
+including LICENSE, go.mod, go.sum and this file as ROXI.md.
+
+To rebuild the bundled source directly, unpack the archive and run the commands
+below from the directory containing go.mod using Go 1.26.12 for Windows amd64.
+
+```powershell
+$env:CGO_ENABLED='0'
+$env:GOOS='windows'
+$env:GOARCH='amd64'
+$env:GOAMD64='v1'
+$env:GOTOOLCHAIN='local'
+$env:GOWORK='off'
+$env:GOMAXPROCS='3'
+go test -tags with_gvisor -trimpath -mod=readonly ./tunnel/statistic
+go test -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route -run '^TestRoxi'
+$env:ROXI_DOWNLOAD_TEST='1'
+go test -v -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel -run '^TestRoxiDownload$'
+go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.1 -w -s -buildid=' -o mihomo.exe .
+```
+
+For a new revision, recheck the Hysteria 2 lazy first-write contract and rerun
+the Rust authenticated loopback tests before updating pinned checksums.

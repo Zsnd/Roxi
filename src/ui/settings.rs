@@ -1,0 +1,453 @@
+use super::*;
+use anyhow::{Context, Result, ensure};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Name,
+    Host,
+    Port,
+    Password,
+    Sni,
+    Fingerprint,
+    Obfs,
+    Up,
+    Down,
+}
+
+#[derive(Default)]
+pub(super) struct ServerForm {
+    saved: Option<Server>,
+    server: Server,
+    port: String,
+    advanced: bool,
+    focus: Option<Field>,
+}
+
+impl ServerForm {
+    fn from_settings(settings: &Settings) -> Self {
+        let mut form = Self {
+            saved: settings.server.clone(),
+            ..Self::default()
+        };
+        form.populate(settings.server.clone().unwrap_or_default());
+        form
+    }
+
+    pub(super) fn populate(&mut self, server: Server) {
+        self.focus = None;
+        self.port = server.port.to_string();
+        self.advanced = !server.sni.is_empty()
+            || !server.obfs.is_empty()
+            || !server.ca_pem.is_empty()
+            || !server.fingerprint.is_empty()
+            || !server.up.is_empty()
+            || !server.down.is_empty();
+        self.server = server;
+    }
+
+    fn collect(&mut self, current: &Settings) -> Result<Settings> {
+        let mut server = self.server.clone();
+        self.focus = Some(Field::Host);
+        ensure!(!server.host.trim().is_empty(), "请填写服务器地址");
+        self.focus = Some(Field::Port);
+        server.port = self
+            .port
+            .trim()
+            .parse()
+            .context("端口应为 1–65535 之间的数字")?;
+        ensure!(server.port > 0, "端口应为 1–65535 之间的数字");
+        self.focus = Some(Field::Password);
+        ensure!(!server.password.is_empty(), "请填写认证密码");
+        if !server.obfs.is_empty() && server.obfs_password.is_empty() {
+            self.advanced = true;
+            self.focus = Some(Field::Obfs);
+            anyhow::bail!("请填写混淆密码");
+        }
+        if let Err(error) = server.validate() {
+            let field = Self::invalid_field(server);
+            self.advanced |= matches!(
+                field,
+                Field::Sni | Field::Fingerprint | Field::Obfs | Field::Up | Field::Down
+            );
+            self.focus = Some(field);
+            return Err(error);
+        }
+        self.focus = None;
+        let next = Settings {
+            server: Some(server),
+            ..current.clone()
+        };
+        next.validate()?;
+        Ok(next)
+    }
+
+    // Only on failure, remove fields from a disposable copy in reverse form
+    // order. This locates the first bad input using the model's own checks.
+    fn invalid_field(mut server: Server) -> Field {
+        for field in [
+            Field::Down,
+            Field::Up,
+            Field::Obfs,
+            Field::Fingerprint,
+            Field::Sni,
+            Field::Password,
+            Field::Host,
+        ] {
+            match field {
+                Field::Down => server.down.clear(),
+                Field::Up => server.up.clear(),
+                Field::Obfs => {
+                    server.obfs.clear();
+                    server.obfs_password.clear();
+                }
+                Field::Fingerprint => server.fingerprint.clear(),
+                Field::Sni => server.sni.clear(),
+                Field::Password => server.password = "x".into(),
+                Field::Host => server.host = "localhost".into(),
+                _ => unreachable!(),
+            }
+            if server.validate().is_ok() {
+                return field;
+            }
+        }
+        Field::Name
+    }
+
+    fn fields(&mut self, ui: &mut Ui<'_>) {
+        let s = &mut self.server;
+        let focus = self.focus.take();
+        let locate = |ui: &mut Ui<'_>, field, response| {
+            if focus == Some(field) {
+                ui.focus(&response);
+                ui.scroll_into_view(&response);
+            }
+        };
+        ui.text("名称（可选）").font_medium();
+        let name = ui
+            .text_input(&mut s.name)
+            .placeholder("例如  家用服务器")
+            .max_length(80)
+            .aria_label("服务器名称")
+            .response();
+        locate(ui, Field::Name, name);
+        ui.row().w_fill().gap(12).items_start().children(|ui| {
+            ui.column().w_fill().gap(8).children(|ui| {
+                ui.text("服务器地址").font_medium();
+                let input = ui
+                    .text_input(&mut s.host)
+                    .placeholder("域名、IPv4 或 IPv6")
+                    .w_fill()
+                    .aria_label("服务器地址")
+                    .max_length(253)
+                    .response();
+                locate(ui, Field::Host, input);
+            });
+            ui.column().w(98).gap(8).children(|ui| {
+                ui.text("端口").font_medium();
+                let input = ui
+                    .text_input(&mut self.port)
+                    .placeholder("443")
+                    .w_fill()
+                    .aria_label("端口")
+                    .response();
+                locate(ui, Field::Port, input);
+            });
+        });
+        ui.text("认证密码").font_medium();
+        let password = ui
+            .text_input(&mut s.password)
+            .password()
+            .revealable()
+            .placeholder("服务器密码")
+            .icon(Icon::Lock)
+            .aria_label("认证密码")
+            .response();
+        locate(ui, Field::Password, password);
+        ui.collapsible("高级参数")
+            .open(&mut self.advanced)
+            .children(|ui| {
+                ui.column().w_fill().gap(10).children(|ui| {
+                    ui.text("TLS 服务器名称（SNI）").font_medium();
+                    let sni = ui
+                        .text_input(&mut s.sni)
+                        .placeholder("默认使用服务器地址")
+                        .aria_label("SNI")
+                        .response();
+                    locate(ui, Field::Sni, sni);
+                    ui.text("证书 SHA-256 指纹（可选）").font_medium();
+                    let fingerprint = ui
+                        .text_input(&mut s.fingerprint)
+                        .placeholder("从服务器端核对后填写，支持冒号分隔")
+                        .aria_label("证书指纹")
+                        .response();
+                    locate(ui, Field::Fingerprint, fingerprint);
+                    if !s.fingerprint.trim().is_empty() {
+                        ui.text("固定指纹优先于 CA。仅填写从可信来源核对的值，换证后需更新。")
+                            .muted()
+                            .text_sm()
+                            .w_fill();
+                    }
+                    if !s.ca_pem.is_empty() {
+                        ui.row().w_fill().items_center().gap(6).children(|ui| {
+                            ui.icon(Icon::ShieldCheck);
+                            ui.text("使用导入的 CA 证书，仅本客户端生效。").w_fill();
+                            if ui.button("清除").small().outline().clicked() {
+                                s.ca_pem.clear();
+                            }
+                        });
+                    }
+                    let mut obfs = !s.obfs.is_empty();
+                    if ui.switch(&mut obfs, "Salamander 混淆").changed() {
+                        if obfs {
+                            s.obfs = "salamander".into();
+                        } else {
+                            s.obfs.clear();
+                            s.obfs_password.clear();
+                        }
+                    }
+                    if obfs {
+                        let input = ui
+                            .text_input(&mut s.obfs_password)
+                            .password()
+                            .revealable()
+                            .placeholder("混淆密码")
+                            .aria_label("混淆密码")
+                            .response();
+                        locate(ui, Field::Obfs, input);
+                    }
+                    ui.text("带宽（可选，留空使用自动设置）").font_medium();
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        let up = ui
+                            .text_input(&mut s.up)
+                            .w_fill()
+                            .placeholder("上行，例如 20 Mbps")
+                            .aria_label("上行带宽")
+                            .response();
+                        locate(ui, Field::Up, up);
+                        let down = ui
+                            .text_input(&mut s.down)
+                            .w_fill()
+                            .placeholder("下行，例如 100 Mbps")
+                            .aria_label("下行带宽")
+                            .response();
+                        locate(ui, Field::Down, down);
+                    });
+                });
+            });
+    }
+}
+
+impl UiState {
+    // Only the controller can commit credentials. Leave the draft in place
+    // while waiting for confirmation or if the backend rejects the save.
+    pub(super) fn finish_server_save(&mut self, state: &Snapshot) {
+        if self.page == Page::Server
+            && !state.busy
+            && !state.error
+            && state.settings.server.is_some()
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|form| form.saved != state.settings.server)
+        {
+            self.navigate(Page::Home);
+        }
+    }
+
+    pub(super) fn sync_form(&mut self, state: &Snapshot) {
+        if self.page == Page::Home {
+            self.editor = None;
+            return;
+        }
+        if self.page != Page::Server || (state.busy && self.editor.is_some()) {
+            return;
+        }
+        if self
+            .editor
+            .as_ref()
+            .is_none_or(|form| form.saved != state.settings.server)
+        {
+            self.editor = Some(ServerForm::from_settings(&state.settings));
+            self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn server(
+        &mut self,
+        ui: &mut Ui<'_>,
+        state: &Snapshot,
+        send: &mut dyn FnMut(Action),
+    ) {
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            ui.heading("Hysteria 2 服务器");
+            ui.spacer();
+            if ui
+                .button("导入 YAML")
+                .icon(Icon::FolderOpen)
+                .outline()
+                .disabled(state.busy)
+                .clicked()
+            {
+                self.pick_yaml(ui);
+            }
+            if ui
+                .button("从剪贴板导入")
+                .icon(Icon::Clipboard)
+                .outline()
+                .disabled(state.busy)
+                .clicked()
+            {
+                self.paste(ui);
+            }
+        });
+        let Some(form) = self.editor.as_mut() else {
+            return;
+        };
+        ui.card()
+            .rounded(14)
+            .p(CARD_PADDING)
+            .gap(10)
+            .disabled(state.busy)
+            .children(|ui| {
+                form.fields(ui);
+            });
+        if state.settings.server.is_some() {
+            ui.separator();
+            if ui
+                .button("删除服务器")
+                .icon(Icon::Trash)
+                .ghost()
+                .disabled(state.busy || state.connected)
+                .clicked()
+            {
+                ui.open_dialog("delete-server");
+            }
+            if state.connected {
+                ui.text("断开连接后可删除服务器。").text_sm().muted();
+            }
+            if ui
+                .alert_dialog("delete-server", "删除服务器？")
+                .description("删除本地服务器和密码，保留手动规则。")
+                .cancel("取消")
+                .confirm("删除")
+                .danger()
+                .confirmed()
+            {
+                send(Action::Save(Settings {
+                    server: None,
+                    ..state.settings.clone()
+                }));
+            }
+        }
+    }
+
+    pub(super) fn server_actions(
+        &mut self,
+        ui: &mut Ui<'_>,
+        state: &Snapshot,
+        send: &mut dyn FnMut(Action),
+    ) {
+        let first = state.settings.server.is_none();
+        let quick = first && !state.connected && !state.recovery;
+        ui.separator();
+        ui.row()
+            .w_fill()
+            .px(PAGE_X)
+            .py(PAGE_Y)
+            .gap(8)
+            .items_center()
+            .disabled(state.busy)
+            .children(|ui| {
+                ui.spacer();
+                if ui.button("取消").ghost().clicked() {
+                    self.navigate(Page::Home);
+                    return;
+                }
+                let save = ui
+                    .button(if first {
+                        "仅保存"
+                    } else {
+                        "保存服务器"
+                    })
+                    .when(quick, |b| b.outline())
+                    .when(!quick, |b| b.primary().icon(Icon::Check))
+                    .clicked();
+                let start = quick && ui.button("保存并启动").primary().clicked();
+                if (save || start)
+                    && let Some(form) = &mut self.editor
+                {
+                    match form.collect(&state.settings) {
+                        Ok(next) if start => send(Action::SaveAndConnect(next)),
+                        Ok(next) => send(Action::Save(next)),
+                        Err(e) => self.notice = Some(e.to_string()),
+                    }
+                }
+            });
+    }
+
+    pub(super) fn network(
+        &mut self,
+        ui: &mut Ui<'_>,
+        state: &Snapshot,
+        send: &mut dyn FnMut(Action),
+    ) {
+        let pending = state.pending_rules();
+        let danger = ui.theme().danger;
+        ui.card().rounded(14).p(CARD_PADDING).gap(8).children(|ui| {
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.heading("分流数据");
+                ui.spacer();
+                if ui
+                    .button(if pending {
+                        "重新加载"
+                    } else if state.update_issue.is_some() {
+                        "重试更新"
+                    } else {
+                        "立即更新"
+                    })
+                    .outline()
+                    .icon(Icon::Refresh)
+                    .loading(state.updating)
+                    .disabled(state.busy || state.updating || state.repair_only)
+                    .clicked()
+                {
+                    send(Action::Update);
+                }
+            });
+            if let Some(active) = &state.active_rules {
+                ui.text(format!("生效版本  {active}")).w_fill();
+            } else {
+                ui.text(format!("本地版本  {}", state.rules_version))
+                    .w_fill();
+            }
+            if pending {
+                ui.text(format!("待加载  {}", state.rules_version))
+                    .text_color(danger)
+                    .w_fill();
+            }
+            if !state.updating && !state.update_status.is_empty() {
+                ui.text(&state.update_status)
+                    .text_sm()
+                    .w_fill()
+                    .when(state.update_issue.is_some(), |t| t.text_color(danger))
+                    .when(state.update_issue.is_none(), |t| t.muted());
+            }
+        });
+        ui.row().w_fill().items_center().gap(10).children(|ui| {
+            if state.recovery
+                && ui
+                    .button("修复网络")
+                    .outline()
+                    .icon(Icon::Wrench)
+                    .disabled(state.connected || state.busy)
+                    .clicked()
+            {
+                send(Action::Repair);
+            }
+            ui.spacer();
+            if ui.button("退出 Roxi").ghost().icon(Icon::LogOut).clicked() {
+                send(Action::Quit);
+            }
+        });
+    }
+}

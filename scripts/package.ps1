@@ -1,0 +1,71 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param([switch] $SkipSmoke)
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/core-source.ps1"
+$root = Split-Path $PSScriptRoot -Parent
+Push-Location -LiteralPath $root
+try {
+    & "$PSScriptRoot\prepare-core.ps1"
+    # Cargo emits the actual artifact path even with custom target directories,
+    # target triples or a cached (fresh) build.
+    $artifacts = @(cargo build --bin Roxi --release --locked --message-format=json-render-diagnostics |
+        ForEach-Object {
+            $msg = $_ | ConvertFrom-Json
+            if ($msg.reason -eq 'compiler-artifact' -and $msg.target.name -ceq 'Roxi' -and
+                $msg.target.kind -contains 'bin' -and $msg.executable) {
+                $msg.executable
+            }
+        })
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+    if ($artifacts.Count -ne 1) { throw 'Expected one Roxi binary from Cargo.' }
+    $artifact = Get-Item -LiteralPath $artifacts[0] -ErrorAction Stop
+    $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$metadata.packages[0].version) { throw 'Cannot read package version.' }
+    if ($artifact.VersionInfo.ProductVersion -cne $metadata.packages[0].version) {
+        throw 'Built executable version does not match the package version.'
+    }
+    if ($artifact.VersionInfo.FileDescription -cne 'Roxi' -or $artifact.VersionInfo.ProductName -cne 'Roxi') {
+        throw 'Unexpected Roxi application name.'
+    }
+    $name = "Roxi-$($metadata.packages[0].version)-windows-x64"
+    $dir = (New-Item -ItemType Directory -Force -Path "dist\$name").FullName
+    $runtime = (New-Item -ItemType Directory -Force -Path "$dir\runtime").FullName
+    $files = @(
+        'mihomo.exe','mihomo-source.tar.gz','wintun.dll',
+        'cn-domain.mrs','microsoft-cn.mrs','apple-cn.mrs','gfw.mrs','openai.mrs','github.mrs','cn-ip.mrs',
+        'Mihomo-LICENSE.txt','Rules-LICENSE.txt','Wintun-LICENSE.txt','SOURCES.txt'
+    )
+    $files | ForEach-Object {Copy-Item -LiteralPath "runtime\$_" -Destination $runtime -Force}
+    $exe = Join-Path $dir 'Roxi.exe'
+    Copy-Item -LiteralPath $artifact.FullName -Destination $exe -Force
+    Copy-Item -LiteralPath 'docs\USAGE.md' -Destination "$dir\USAGE.md" -Force
+    if (!$SkipSmoke) {
+        $p = Start-Process -FilePath $exe -WorkingDirectory $dir -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
+        if (!$p.WaitForExit(25000)) {
+            $p.Kill()
+            throw 'Application self-test timed out.'
+        }
+        if ($p.ExitCode -ne 0) { throw "Application self-test failed ($($p.ExitCode))." }
+        Write-Host 'Core, rule snapshot, desktop window, tray and shutdown passed.'
+    }
+    Assert-RoxiCoreSource (Join-Path $runtime 'mihomo-source.tar.gz') "$root/core"
+    # Package an explicit allowlist, even when reusing a developer's dist directory.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = "$dir.zip"
+    $stream = [IO.File]::Open($archive,[IO.FileMode]::Create)
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$true)
+        try {
+            $ship = @('Roxi.exe','USAGE.md') + @($files | ForEach-Object { "runtime/$_" })
+            foreach ($file in $ship) {
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $dir $file),"$name/$file") | Out-Null
+            }
+        } finally { $zip.Dispose() }
+    } finally { $stream.Dispose() }
+    $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    "$hash  $name.zip" | Set-Content -Encoding ASCII -LiteralPath "$archive.sha256"
+    Write-Host "$archive   SHA256 $hash"
+} finally {
+    Pop-Location
+}

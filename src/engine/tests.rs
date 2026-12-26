@@ -1,0 +1,767 @@
+use super::*;
+use crate::model::{Exit, Rule, RuleKind, Server};
+use std::{
+    io::Write,
+    net::{TcpStream, UdpSocket},
+    os::windows::process::CommandExt,
+    process::Command,
+};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+#[test]
+fn extracts_real_exit_ports_and_bytes_without_counting_inner_dns() {
+    let mut item = json!({"id":"a", "metadata":{"destinationPort":"443","type":"Mixed"},
+        "chains":["HY2","DIRECT"],"upload":9876543210u64,"download":15});
+    let c = connection(&item).unwrap();
+    assert_eq!(
+        (c.exit, c.port, c.uploaded, c.downloaded),
+        (Some(Exit::Proxy), 443, 9876543210, 15)
+    );
+    assert!(c.active);
+    item["chains"] = json!(["DIRECT"]);
+    item["metadata"]["destinationPort"] = json!(53);
+    let c = connection(&item).unwrap();
+    assert_eq!((c.exit, c.port), (Some(Exit::Direct), 53));
+    item["chains"] = json!(["OTHER", "HY2"]);
+    assert_eq!(connection(&item).unwrap().exit, None);
+    item["metadata"]["type"] = json!("Inner");
+    assert!(connection(&item).is_none());
+}
+
+#[test]
+fn interprets_live_connections() {
+    let sample = json!({"id":"1","metadata":{"host":"site.example","network":"udp",
+        "processPath":"C:\\Programs\\app.exe"},"chains":["DIRECT"],"rule":"RuleSet","rulePayload":"cn-domain"});
+    let conn = connection(&sample).unwrap();
+    assert_eq!(conn.chain, "直连");
+    assert_eq!(conn.rule, "国内域名");
+    assert!(!conn.matched_default);
+    let tracked = |kind: &str, payload: &str| {
+        connection(&json!({
+            "id":"real", "rule":kind, "rulePayload":payload, "chains":["HY2"]
+        }))
+        .unwrap()
+        .matched_default
+    };
+    assert!(tracked("Match", ""));
+    for kind in ["Domain", "ProcessName", "RuleSet", ""] {
+        assert!(!tracked(kind, ""));
+    }
+    assert!(!tracked("Match", "roxi-adaptive"));
+    assert_eq!(conn.network, "UDP");
+    assert!(connection(&json!({})).is_none());
+}
+
+#[test]
+#[ignore = "Authenticated loopback only; never changes system settings."]
+fn adaptive_choice_loopback() -> Result<()> {
+    use crate::adaptive::{Lab, Target};
+    let dir = TempDir::new()?;
+    let mut s = settings();
+    let mut core = Core::start(dir.path(), &s)?;
+    let mut a = Lab::default();
+    a.reset();
+    let k = Target {
+        host: "cdn.example.com".into(),
+        process: "test.exe".into(),
+    };
+    let api = "/proxies/HY2/route-choices";
+    let payload = json!({"generation":1,"choices":[{"host":k.host,"process":k.process,"mode":"trial","family":"unknown","trialId":1,"ttlSecs":600}]});
+    let put = |core: &Core| {
+        core.request(reqwest::Method::PUT, api)
+            .json(&payload)
+            .send()
+            .map(|r| r.status())
+    };
+    assert_eq!(put(&core)?, StatusCode::NO_CONTENT);
+    let state = core.get("/proxies/HY2/route-observations")?;
+    assert_eq!(state["states"][0]["remaining"], 3);
+    let invalid = core
+        .request(reqwest::Method::POST, "/proxies/HY2/route-test")
+        .json(&json!({"connectionId":"missing","host":k.host,"generation":1}))
+        .send()?;
+    assert!(!invalid.status().is_success());
+    s.policy = Policy::Global;
+    core.reload(&s)?;
+    assert_eq!(put(&core)?, StatusCode::CONFLICT);
+    a.begin();
+    assert!(core.apply_choices(&a).is_err());
+    assert!(
+        core.get("/proxies/HY2/route-observations")?["states"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    s.policy = Policy::Rule;
+    core.reload(&s)?;
+    assert_eq!(put(&core)?, StatusCode::CONFLICT);
+    core.apply_choices(&a)?;
+    assert_eq!(core.observations()?.generation, a.generation);
+    // A WinRT event must stop trials without waiting for the next worker
+    // tick. A delayed event for network A must leave network B alone.
+    let old_generation = a.generation;
+    let delayed = core.prepare_network_revoke(old_generation);
+    core.prepare_network_revoke(old_generation)();
+    assert_eq!(core.observations()?.generation, old_generation + 1);
+    assert!(core.apply_choices(&a).is_err());
+    a.reset();
+    a.begin();
+    core.apply_choices(&a)?;
+    delayed();
+    assert_eq!(core.observations()?.generation, a.generation);
+    // No target has been visited. Even an empty automatic session must
+    // be revoked before old choices can arrive.
+    a.reset();
+    core.apply_choices(&a)?;
+    assert!(
+        core.get("/proxies/HY2/route-observations")?["states"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    Ok(())
+}
+#[test]
+#[ignore = "Staged core only. No external connection or Windows proxy changes."]
+fn remembered_routes_are_dormant_and_scoped_to_one_automatic_epoch() -> Result<()> {
+    let dir = TempDir::new()?;
+    let core = Core::start(dir.path(), &settings())?;
+    let mut lab = crate::adaptive::Lab::default();
+    lab.begin();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+    lab.restore(
+        vec![crate::adaptive::Memory {
+            host: "mirror.example.com".into(),
+            process: "browser.exe".into(),
+            pin: "8.8.8.8".into(),
+            family: "unknown".into(),
+            expires_ms: 0,
+        }],
+        now,
+    );
+    assert_eq!(lab.seeds().len(), 1);
+    core.apply_choices(&lab)?;
+    let state = core.get("/proxies/HY2/route-observations")?;
+    assert_eq!(state["states"], json!([]));
+    assert!(
+        core.apply_choices(&lab).is_err(),
+        "must not reload an old snapshot"
+    );
+    lab.reset();
+    core.apply_choices(&lab)?;
+    Ok(())
+}
+fn settings() -> Settings {
+    Settings {
+        server: Some(Server {
+            host: "127.0.0.1".into(),
+            password: Uuid::new_v4().to_string(),
+            ..Default::default()
+        }),
+        rules: vec![
+            Rule {
+                kind: RuleKind::ProcessPath,
+                value: r"C:\Program Files\Example\app.exe".into(),
+                exit: Exit::Proxy,
+                enabled: true,
+            },
+            Rule {
+                kind: RuleKind::Cidr,
+                value: "2606:4700::/32".into(),
+                exit: Exit::Proxy,
+                enabled: true,
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "Requires prepared runtime. Parse only, no adapter or elevation."]
+fn core_can_parse_tun_configuration() -> Result<()> {
+    let work = TempDir::new()?;
+    let s = Settings {
+        capture: Capture::Tun,
+        ..settings()
+    };
+    let (cfg, _) = candidate(&s, work.path(), work.path(), 8901, 8902, "sample")?;
+    assert_eq!(cfg["tun"]["device"], "Roxi");
+    assert_eq!(cfg["dns"]["ipv6"], true);
+    assert_eq!(cfg["proxies"][0]["skip-cert-verify"], false);
+    Managed::launch(&verified_exe(true)?, work.path(), &cfg, true)?.expect_success()
+}
+
+#[test]
+#[ignore = "Prepared Mihomo, synthetic .test names mapped to a loopback listener."]
+fn wildcard_matches_live_domains() -> Result<()> {
+    let work = TempDir::new()?;
+    let mut s = settings();
+    for (kind, value) in [
+        (RuleKind::Suffix, "example.test"),
+        (RuleKind::Wildcard, "*.example.test"),
+        (RuleKind::Wildcard, "cdn?.example.test"),
+        (RuleKind::Wildcard, "api?x.example.test"),
+        (RuleKind::Wildcard, "img-*-api.example.test"),
+        (RuleKind::Domain, "cdn2.example.test"),
+    ] {
+        s.rules.push(Rule {
+            kind,
+            value: value.into(),
+            ..Default::default()
+        });
+    }
+    let core = Core::start(work.path(), &s)?;
+    let cases = [
+        ("example.test", "DomainSuffix example.test"),
+        ("a.example.test", "DomainWildcard *.example.test"),
+        ("deep.a.example.test", "DomainWildcard *.example.test"),
+        ("cdn.example.test", "DomainWildcard *.example.test"),
+        ("cdn1.example.test", "DomainWildcard cdn?.example.test"),
+        ("cdn2.example.test", "Domain cdn2.example.test"),
+        ("cdn10.example.test", "DomainWildcard *.example.test"),
+        ("api.x.example.test", "DomainWildcard api?x.example.test"),
+        (
+            "img-us-api.example.test",
+            "DomainWildcard img-*-api.example.test",
+        ),
+        (
+            "img--api.example.test",
+            "DomainWildcard img-*-api.example.test",
+        ),
+        (
+            "img-a.x-api.example.test",
+            "DomainWildcard img-*-api.example.test",
+        ),
+    ];
+    let mut cfg = core.config.clone();
+    for (host, _) in cases {
+        cfg["hosts"][host] = json!("127.0.0.1");
+    }
+    // Test-only local hosts resolve before rule selection. Keep real domain
+    // rules but remove the loopback safety rule that would win all our cases.
+    let rules = cfg["rules"].as_array_mut().unwrap();
+    rules.retain(|r| r.as_str().unwrap().starts_with("DOMAIN"));
+    rules.push(json!("MATCH,REJECT"));
+    core.apply(&cfg)?;
+    let sink = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = sink.local_addr()?.port();
+    for (host, expected) in cases {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, core.port()))?;
+        write!(
+            stream,
+            "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\nping"
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let live = core.get("/connections")?;
+            if let Some(c) = live["connections"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["metadata"]["host"] == host)
+            {
+                let (kind, pattern) = expected.split_once(' ').unwrap();
+                assert_eq!(c["rule"], kind, "{host}");
+                assert_eq!(c["rulePayload"], pattern, "{host}");
+                assert_eq!(c["metadata"]["destinationIP"], "127.0.0.1");
+                break;
+            }
+            ensure!(Instant::now() < deadline, "missing {host}");
+            sleep(Duration::from_millis(20));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires prepared runtime. Binds loopback only, no Windows proxy changes."]
+fn actual_controller_local_tcp_and_reload() -> Result<()> {
+    let work = TempDir::new()?;
+    let mut s = settings();
+    let mut core = Core::start(work.path(), &s)?;
+    let status = core
+        .client
+        .get(format!("http://127.0.0.1:{}/version", core.ctl))
+        .send()?
+        .status();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let addr = target.local_addr()?;
+    let proxy = (Ipv4Addr::LOCALHOST, core.port());
+    let mut socket = TcpStream::connect(proxy)?;
+    socket.set_read_timeout(Some(Duration::from_secs(4)))?;
+    write!(
+        &mut socket,
+        "CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+    )?;
+    let mut reply = [0; 256];
+    let n = socket.read(&mut reply)?;
+    ensure!(
+        String::from_utf8_lossy(&reply[..n]).contains("200"),
+        "回环请求失败"
+    );
+    socket.write_all(b"test")?;
+    // CONNECT can be acknowledged before Mihomo opens its upstream socket.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let (_, _, live) = core.stats()?;
+        if live
+            .iter()
+            .any(|c| c.ip == "127.0.0.1" && c.chain == "直连")
+        {
+            break;
+        }
+        ensure!(Instant::now() < deadline, "未观察到预期的本机直连");
+        sleep(Duration::from_millis(25));
+    }
+    let (mut server, _) = target.accept()?;
+    server.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut body = [0u8; 4];
+    server.read_exact(&mut body)?;
+    assert_eq!(&body, b"test");
+    server.write_all(b"answer")?;
+    let mut result = [0u8; 6];
+    socket.read_exact(&mut result)?;
+    assert_eq!(&result, b"answer");
+    let (up, down, _) = core.stats()?;
+    let (final_up, final_down, conns) = core.final_stats()?;
+    assert_eq!((final_up, final_down), (up, down));
+    assert!(conns.iter().any(|c| c.exit == Some(Exit::Direct)
+        && c.port == addr.port()
+        && c.uploaded >= 4
+        && c.downloaded >= 6));
+    assert!(
+        up.direct >= 4 && down.direct >= 6,
+        "missing totals for local direct traffic: {up:?}/{down:?}"
+    );
+    for mode in [Policy::Global, Policy::Direct, Policy::Rule] {
+        s.policy = mode;
+        core.reload(&s)?;
+        assert_eq!(
+            core.active_rules(),
+            (mode == Policy::Rule)
+                .then(|| rules_version(&core.dir))
+                .as_deref()
+        );
+        assert_eq!(core.port(), proxy.1);
+    }
+    let loaded = core.active_rules().map(str::to_string);
+    let bad = Settings {
+        capture: Capture::Tun,
+        ..s
+    };
+    assert!(core.reload(&bad).is_err());
+    assert_eq!(core.active_rules(), loaded.as_deref());
+    assert!(core.alive());
+    assert!(
+        fs::read_dir(core.work.path())?
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains("config"))
+    );
+    core.stop();
+    core.stop();
+    assert!(!core.alive());
+    assert!(TcpStream::connect_timeout(&proxy.into(), Duration::from_millis(100)).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires a prepared runtime and dual-stack loopback. No Windows adapter changes."]
+fn mixed_port_udp_roundtrips_over_ipv4_and_ipv6() -> Result<()> {
+    use std::net::{IpAddr, Ipv6Addr};
+    const REQUEST: &[u8] = b"Roxi";
+    const REPLY: &[u8] = b"return";
+    let work = TempDir::new()?;
+    let core = Core::start(work.path(), &settings())?;
+    let timeout = Some(Duration::from_secs(4));
+    let addresses = [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ];
+    for ip in addresses {
+        let target = UdpSocket::bind((ip, 0))?;
+        target.set_read_timeout(timeout)?;
+        let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        client.set_read_timeout(timeout)?;
+        let mut control = TcpStream::connect((Ipv4Addr::LOCALHOST, core.port()))?;
+        control.set_read_timeout(timeout)?;
+        control.write_all(&[5, 1, 0])?;
+        let mut greet = [0; 2];
+        control.read_exact(&mut greet)?;
+        assert_eq!(greet, [5, 0]);
+        // RFC 1928 UDP ASSOCIATE over the loopback mixed port.
+        control.write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])?;
+        let mut ack = [0; 10];
+        control.read_exact(&mut ack)?;
+        assert_eq!(&ack[..4], &[5, 0, 0, 1]);
+        let port = u16::from_be_bytes([ack[8], ack[9]]);
+        let mut msg = vec![0, 0, 0];
+        match ip {
+            IpAddr::V4(addr) => {
+                msg.push(1);
+                msg.extend(addr.octets())
+            }
+            IpAddr::V6(addr) => {
+                msg.push(4);
+                msg.extend(addr.octets())
+            }
+        }
+        msg.extend(target.local_addr()?.port().to_be_bytes());
+        msg.extend(REQUEST);
+        client.send_to(&msg, (Ipv4Addr::LOCALHOST, port))?;
+        let mut buf = [0; 256];
+        let (n, from) = target.recv_from(&mut buf)?;
+        assert_eq!(&buf[..n], REQUEST);
+        target.send_to(REPLY, from)?;
+        let (n, _) = client.recv_from(&mut buf)?;
+        assert!(buf[..n].ends_with(REPLY));
+    }
+    let (up, down, _) = core.stats()?;
+    let expected = |data: &[u8]| (0, (addresses.len() * data.len()) as u64, 0);
+    assert_eq!((up.proxy, up.direct, up.other), expected(REQUEST));
+    assert_eq!((down.proxy, down.direct, down.other), expected(REPLY));
+    Ok(())
+}
+
+// Keep both ends open until the same /connections snapshot contains both routes.
+fn mixed_tcp_pair(
+    core: &Core,
+    target: &TcpListener,
+    upload: &[u8],
+    download: &[u8],
+) -> Result<(TcpStream, TcpStream)> {
+    let timeout = Some(Duration::from_secs(4));
+    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, core.port()))?;
+    client.set_read_timeout(timeout)?;
+    // SOCKS5 CONNECT to a literal IPv4 address, without DNS.
+    client.write_all(&[5, 1, 0])?;
+    let mut greeting = [0; 2];
+    client.read_exact(&mut greeting)?;
+    assert_eq!(greeting, [5, 0]);
+    let [hi, lo] = target.local_addr()?.port().to_be_bytes();
+    client.write_all(&[5, 1, 0, 1, 127, 0, 0, 1, hi, lo])?;
+    let mut ack = [0; 10];
+    client.read_exact(&mut ack)?;
+    assert_eq!(&ack[..4], &[5, 0, 0, 1]);
+    client.write_all(upload)?;
+
+    target.set_nonblocking(true)?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut peer = loop {
+        match target.accept() {
+            Ok((peer, _)) => break peer,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e).context("未连接到本地流量测试端口"),
+        }
+    };
+    peer.set_nonblocking(false)?;
+    peer.set_read_timeout(timeout)?;
+    let mut body = vec![0; upload.len()];
+    peer.read_exact(&mut body)?;
+    assert_eq!(body, upload);
+    peer.write_all(download)?;
+    body.resize(download.len(), 0);
+    client.read_exact(&mut body)?;
+    assert_eq!(body, download);
+    Ok((client, peer))
+}
+
+fn check_simultaneous_exits(core: &Core) -> Result<()> {
+    let proxy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let direct = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let proxy_port = proxy.local_addr()?.port();
+    let direct_port = direct.local_addr()?.port();
+    // Override the loopback bypass only in this temporary client.
+    let mut config = core.config.clone();
+    config["rules"] = json!([
+        format!("DST-PORT,{proxy_port},HY2"),
+        format!("DST-PORT,{direct_port},DIRECT"),
+        "MATCH,REJECT"
+    ]);
+    core.apply(&config)?;
+    let (up, down, _) = core.stats()?;
+    let _proxy_flow = mixed_tcp_pair(core, &proxy, b"HY2", b"proxy response")?;
+    let _direct_flow = mixed_tcp_pair(core, &direct, b"DIRECT", b"ok")?;
+    // The I/O callbacks may finish updating the counters just after read_exact.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let (total_up, total_down, live) = loop {
+        let (sent, received, rows) = core.stats()?;
+        if (sent.total >= up.total + 9 && received.total >= down.total + 16)
+            || Instant::now() >= deadline
+        {
+            break (sent, received, rows);
+        }
+        sleep(Duration::from_millis(10));
+    };
+    for (port, exit, sent, received) in [
+        (proxy_port, Exit::Proxy, 3, 14),
+        (direct_port, Exit::Direct, 6, 2),
+    ] {
+        let c = live
+            .iter()
+            .find(|c| c.port == port)
+            .with_context(|| format!("未观察到目标端口 {port} 的连接"))?;
+        assert_eq!(
+            (c.exit, c.uploaded, c.downloaded),
+            (Some(exit), sent, received)
+        );
+    }
+    assert_eq!(
+        (total_up.total, total_down.total),
+        (up.total + 9, down.total + 16)
+    );
+    let mut tracker = crate::traffic::Tracker::default();
+    let mut traffic = crate::traffic::Traffic::default();
+    tracker.observe(total_up, total_down, live, &mut Vec::new());
+    tracker.report(&mut traffic, Duration::from_secs(1));
+    assert_eq!((traffic.up.proxy, traffic.up.direct), (3, 6));
+    assert_eq!((traffic.down.proxy, traffic.down.direct), (14, 2));
+    drop((_proxy_flow, _direct_flow));
+    // Both transfers finish between UI polls, and every byte must still count.
+    drop(mixed_tcp_pair(core, &proxy, b"ab", b"abcdef")?);
+    drop(mixed_tcp_pair(core, &direct, b"123", b"1234")?);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let json = core.get("/connections")?;
+        if json["connections"].as_array().is_none_or(Vec::is_empty) {
+            assert_eq!(json["proxyUploadTotal"], 5);
+            assert_eq!(json["proxyDownloadTotal"], 20);
+            assert_eq!(json["directUploadTotal"], 9);
+            assert_eq!(json["directDownloadTotal"], 6);
+            assert_eq!(json["uploadTotal"], up.total + 14);
+            assert_eq!(json["downloadTotal"], down.total + 26);
+            let (u, d, rows) = core.stats()?;
+            assert!(rows.is_empty());
+            assert_eq!((u.proxy, u.direct, u.other), (5, 9, 0));
+            assert_eq!((d.proxy, d.direct, d.other), (20, 6, 0));
+            break;
+        }
+        ensure!(Instant::now() < deadline, "短连接未及时关闭");
+        sleep(Duration::from_millis(15));
+    }
+    core.apply(&core.config)
+}
+
+fn check_exit_delay(core: &Core) -> Result<()> {
+    // A local, controlled 204 endpoint behind the test HY2 relay. The
+    // underlying URLTest may return a positive time even for HTTP errors.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let url = format!("http://{}/generate_204", listener.local_addr()?);
+    for code in [204, 503] {
+        let test = std::thread::spawn(core.exit_test_for(&url));
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut request = [0; 23];
+        stream.read_exact(&mut request)?;
+        assert!(request.starts_with(b"HEAD /generate_204 "));
+        let response =
+            format!("HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        stream.write_all(response.as_bytes())?;
+        let delay = test.join().unwrap();
+        if code == 204 {
+            assert!(matches!(delay, Ok(1..)), "{delay:?}");
+        } else {
+            assert!(delay.is_err(), "{delay:?}");
+        }
+    }
+    core.check_node()?;
+    Ok(())
+}
+
+fn local_hy2(work: &Path) -> Result<(Managed, Settings, String)> {
+    // No certificate is installed in Windows or written to disk. Only the
+    // test client's private TLS configuration trusts the ephemeral issuer.
+    let generated=Command::new("pwsh.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile","-NonInteractive","-Command",r#"
+        $ErrorActionPreference='Stop'
+        $key=[System.Security.Cryptography.RSA]::Create(2048)
+        $q=[System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+          'CN=localhost',$key,[System.Security.Cryptography.HashAlgorithmName]::SHA256,
+          [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $san=[System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+        $san.AddDnsName('localhost')
+        $san.AddIpAddress([Net.IPAddress]::Loopback)
+        $q.CertificateExtensions.Add($san.Build())
+        $q.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true,$false,0,$true))
+        $cert=$q.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-1),[DateTimeOffset]::UtcNow.AddHours(1))
+        @{cert=$cert.ExportCertificatePem(); key=$key.ExportPkcs8PrivateKeyPem(); pin=$cert.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)} | ConvertTo-Json -Compress
+        "#]).output()?;
+    ensure!(generated.status.success(), "无法生成临时测试证书");
+    let pem: Value = serde_json::from_slice(&generated.stdout)?;
+    let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port();
+    let mut s = settings();
+    let server = s.server.as_mut().unwrap();
+    server.port = port;
+    server.ca_pem = pem["cert"].as_str().unwrap().into();
+    server.sni = "localhost".into();
+    let inbound = json!({
+        "allow-lan":false,"log-level":"silent",
+        "listeners":[{"name":"test","type":"hysteria2","listen":"127.0.0.1","port":port,
+            "users":{"test-user":server.password},"certificate":pem["cert"],"private-key":pem["key"]}],
+        "rules":["MATCH,DIRECT"]
+    });
+    let relay = Managed::launch(&verified_exe(false)?, work, &inbound, false)?;
+    Ok((relay, s, pem["pin"].as_str().unwrap().to_owned()))
+}
+
+#[test]
+#[ignore = "Requires the official MetaCubeX source, PowerShell 7 and a staged core."]
+fn real_update_validates_via_local_hy2() -> Result<()> {
+    let work = TempDir::new()?;
+    let (mut relay, s, _) = local_hy2(work.path())?;
+    assert_eq!(s.policy, Policy::Rule);
+    let core = Core::start(work.path(), &s)?;
+    ensure!(relay.running(), "本地回环服务未能启动");
+    core.check_node()?;
+    let version = update_rules(work.path(), Some(core.port()))?;
+    assert_eq!(version, rules_version(work.path()));
+    let (up, down, _) = core.stats()?;
+    assert!(up.proxy > 0 && down.proxy > 0);
+    assert_eq!((up.direct, down.direct), (0, 0));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Ephemeral Hysteria 2 server and in-memory TLS certificate. Requires PowerShell 7."]
+fn authenticated_hy2_loopback() -> Result<()> {
+    let work = TempDir::new()?;
+    let (mut relay, mut s, pin) = local_hy2(work.path())?;
+    let mut core = Core::start(work.path(), &s)?;
+    ensure!(relay.running(), "本地回环服务未能启动");
+    // Removing the CA must not leave the previous trust pool attached to
+    // Hysteria 2. Verify this against an ephemeral, otherwise valid endpoint.
+    let mut untrusted = s.clone();
+    untrusted.server.as_mut().unwrap().ca_pem.clear();
+    core.reload(&untrusted)?;
+    assert!(core.check_node().is_err());
+    let mut pinned = untrusted.clone();
+    pinned.server.as_mut().unwrap().fingerprint = "00".repeat(32);
+    core.reload(&pinned)?;
+    assert!(core.check_node().is_err());
+    pinned.server.as_mut().unwrap().fingerprint = pin;
+    core.reload(&pinned)?;
+    // Node authentication has no URL or destination. It must succeed before
+    // any TCP test listener exists, and create no user connection or bytes.
+    core.check_node()?;
+    core.reload(&s)?;
+    core.check_node()?;
+    core.check_node()?;
+    check_exit_delay(&core)?;
+    let (up, down, rows) = core.stats()?;
+    assert_eq!((up.total, down.total, rows.len()), (0, 0, 0));
+    check_simultaneous_exits(&core)?;
+    s.server.as_mut().unwrap().password = "wrong".into();
+    core.reload(&s)?;
+    assert!(core.check_node().is_err());
+    Ok(())
+}
+
+#[test]
+fn byte_bandwidth_preserves_the_unit_on_import_and_save() -> Result<()> {
+    let dir = TempDir::new()?;
+    let profile = dir.path().join("dummy.yaml");
+    for (rate, expected) in [
+        ("20 MBps", "20 MBps"),
+        ("30 KBps", "30 KBps"),
+        ("1 GBps", "1 GBps"),
+        ("80 Bps", "80 Bps"),
+        ("20 mbps", "20 Mbps"),
+        ("20 Mbps", "20 Mbps"),
+        ("50", "50 Mbps"),
+    ] {
+        fs::write(
+            &profile,
+            format!("server: sample.test\nauth: sample\nbandwidth:\n  down: {rate}\n"),
+        )?;
+        let node = crate::import::read_yaml(&profile)?;
+        let s = Settings {
+            policy: Policy::Global,
+            server: Some(node),
+            ..Default::default()
+        }
+        .normalized()?;
+        let out = super::config::build(&s, 7777, 7778, "dummy", None)?;
+        assert_eq!(out["proxies"][0]["down"], expected);
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "Staged core, loopback only"]
+fn close_automatic_epoch_after_monitor_is_idempotent() -> Result<()> {
+    let dir = TempDir::new()?;
+    let core = Core::start(dir.path(), &settings())?;
+    let mut lab = crate::adaptive::Lab::default();
+    lab.begin();
+    core.apply_choices(&lab)?;
+    core.prepare_network_revoke(lab.generation)();
+    for _ in 0..2 {
+        assert!(core.revoke_choices(lab.generation)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Builds a local child process that never reads stdin"]
+fn blocked_child_input_obeys_the_start_deadline() -> Result<()> {
+    let dir = TempDir::new()?;
+    let exe = dir.path().join("blocked.exe");
+    let src = dir.path().join("blocked.rs");
+    fs::write(
+        &src,
+        "fn main(){std::thread::sleep(std::time::Duration::from_secs(16));}",
+    )?;
+    assert!(
+        Command::new("rustc")
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()?
+            .success()
+    );
+    let now = Instant::now();
+    let result = Managed::launch(
+        &exe,
+        dir.path(),
+        &json!({"payload":"X".repeat(128*1024)}),
+        true,
+    );
+    assert!(result.is_err());
+    assert!(
+        now.elapsed() < Duration::from_secs(15),
+        "write waited for the stalled process"
+    );
+    let start = Instant::now();
+    let result = Managed::launch_checked(
+        &exe,
+        dir.path(),
+        &json!({"payload":"X".repeat(128*1024)}),
+        false,
+        &|| start.elapsed() >= Duration::from_millis(200),
+    );
+    let err = result.err().expect("blocked launch was not cancelled");
+    assert!(err.to_string().contains("已取消"));
+    assert!(start.elapsed() < Duration::from_secs(3));
+    fs::remove_file(exe)?;
+    Ok(())
+}

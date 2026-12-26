@@ -1,0 +1,26 @@
+[
+  {
+    "generation": 1,
+    "states": [{"host":"cdn.example.com","process":"sample.exe","mode":"observe","remaining":0,"failed":false}],
+    "samples": [
+      {"id":"1","exit":"HY2","startMs":0,"endMs":97,"t64Ms":6,"t512Ms":14,"bps":56107937,"bytes":5242880,"stalled":false,"trialId":0,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"2","exit":"HY2","startMs":98,"endMs":235,"t64Ms":2,"t512Ms":8,"bps":37165523,"bytes":5242880,"stalled":false,"trialId":0,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"3","exit":"HY2","startMs":235,"endMs":385,"t64Ms":3,"t512Ms":15,"bps":34722410,"bytes":5242880,"stalled":false,"trialId":0,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"4","exit":"DIRECT","startMs":386,"endMs":894,"t64Ms":25,"t512Ms":51,"bps":10297503,"bytes":5242880,"stalled":false,"trialId":1,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"5","exit":"DIRECT","startMs":896,"endMs":1404,"t64Ms":25,"t512Ms":51,"bps":10316888,"bytes":5242880,"stalled":false,"trialId":1,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"6","exit":"DIRECT","startMs":1405,"endMs":1913,"t64Ms":25,"t512Ms":50,"bps":10326123,"bytes":5242880,"stalled":false,"trialId":1,"host":"cdn.example.com","process":"sample.exe","family":"v4"}
+    ]
+  },
+  {
+    "generation": 1,
+    "states": [{"host":"cdn.example.com","process":"sample.exe","mode":"observe","remaining":0,"failed":false}],
+    "samples": [
+      {"id":"1","exit":"HY2","startMs":0,"endMs":535,"t64Ms":26,"t512Ms":56,"bps":9884794,"bytes":5242880,"stalled":false,"trialId":0,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"2","exit":"HY2","startMs":535,"endMs":1078,"t64Ms":26,"t512Ms":56,"bps":9674763,"bytes":5242880,"stalled":false,"trialId":0,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"3","exit":"HY2","startMs":1079,"endMs":1651,"t64Ms":25,"t512Ms":54,"bps":9361807,"bytes":5242880,"stalled":false,"trialId":0,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"4","exit":"DIRECT","startMs":1653,"endMs":1700,"t64Ms":2,"t512Ms":4,"bps":111769420,"bytes":5242880,"stalled":false,"trialId":1,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"5","exit":"DIRECT","startMs":1702,"endMs":1751,"t64Ms":5,"t512Ms":5,"bps":107296997,"bytes":5242880,"stalled":false,"trialId":1,"host":"cdn.example.com","process":"sample.exe","family":"v4"},
+      {"id":"6","exit":"DIRECT","startMs":1753,"endMs":1801,"t64Ms":3,"t512Ms":5,"bps":109360234,"bytes":5242880,"stalled":false,"trialId":1,"host":"cdn.example.com","process":"sample.exe","family":"v4"}
+    ]
+  }
+]
