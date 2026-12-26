@@ -1,12 +1,14 @@
 # Mihomo for Roxi
 
 Roxi uses a modified build of [MetaCubeX/mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36).
-The changes in `v1.19.36-roxi.1` are dated 2026-12-26. The upstream [license](LICENSE) applies.
+The changes in `v1.19.36-roxi.2` are dated 2026-12-26. The upstream [license](LICENSE) applies.
 
 ## Changes
 
 - `tunnel/statistic/` counts TCP and UDP bytes by actual exit, including
-  short-lived connections. TUN UDP mappings also distinguish destinations.
+  short-lived connections. TUN and SOCKS5 UDP mappings distinguish destinations
+  even when one socket uses multiple exits. The memory and connection endpoints
+  share an atomic RSS measurement.
 - `hub/route/proxies.go` adds the authenticated local endpoint
   `POST /proxies/HY2/handshake`. It opens and closes a stream on the authenticated
   Hysteria 2 session without sending a request or a target address. It may reuse
@@ -47,7 +49,7 @@ go test -tags with_gvisor -trimpath -mod=readonly ./tunnel/statistic
 go test -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route -run '^TestRoxi'
 $env:ROXI_DOWNLOAD_TEST='1'
 go test -v -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel -run '^TestRoxiDownload$'
-go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.1 -w -s -buildid=' -o mihomo.exe .
+go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.2 -w -s -buildid=' -o mihomo.exe .
 ```
 
 For a new revision, recheck the Hysteria 2 lazy first-write contract and rerun

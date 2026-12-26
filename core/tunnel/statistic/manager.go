@@ -39,7 +39,7 @@ type Manager struct {
 	connections xsync.Map[string, Tracker]
 	stats       atomic.Pointer[counters]
 	pid         int32
-	memory      uint64
+	memory      atomic.Uint64
 }
 
 func (m *Manager) current() *counters {
@@ -123,7 +123,7 @@ func (m *Manager) Total() (up, down int64) {
 
 func (m *Manager) Memory() uint64 {
 	m.updateMemory()
-	return m.memory
+	return m.memory.Load()
 }
 
 func (m *Manager) Snapshot() *Snapshot {
@@ -134,7 +134,7 @@ func (m *Manager) Snapshot() *Snapshot {
 	})
 	s := m.totals()
 	s.Connections = connections
-	s.Memory = m.memory
+	s.Memory = m.memory.Load()
 	return &s
 }
 
@@ -143,7 +143,7 @@ func (m *Manager) updateMemory() {
 	if err != nil {
 		return
 	}
-	m.memory = stat.RSS
+	m.memory.Store(stat.RSS)
 }
 
 func (m *Manager) ResetStatistic() {

@@ -139,6 +139,21 @@ fn apply(request: Request) -> Result<()> {
     update(&mut run, request, &std::env::current_exe()?)
 }
 
+fn registered(run: &impl RunValues) -> Result<bool> {
+    Ok(managed(run.get(CURRENT)?.as_deref(), "Roxi.exe")
+        || managed(run.get(LEGACY)?.as_deref(), "RouteX.exe"))
+}
+
+/// A retained profile may outlive its Run entry. Never recreate a deleted
+/// command just because a portable build or a reinstall opened that profile.
+pub fn autostart_registered() -> Result<bool> {
+    match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_QUERY_VALUE) {
+        Ok(run) => registered(&run),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub fn refresh_autostart() -> Result<()> {
     apply(Request::Refresh)
 }
@@ -177,6 +192,18 @@ mod tests {
             self.entries.remove(name);
             Ok(())
         }
+    }
+
+    #[test]
+    fn kept_settings_after_uninstall_do_not_imply_a_registered_command() -> Result<()> {
+        let mut run = Fake::default();
+        assert!(!registered(&run)?);
+        run.entries
+            .insert(CURRENT.into(), OsString::from("custom.exe"));
+        assert!(!registered(&run)?);
+        run.entries.insert(LEGACY.into(), old());
+        assert!(registered(&run)?);
+        Ok(())
     }
 
     fn old() -> OsString {

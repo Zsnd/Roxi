@@ -3,17 +3,21 @@ mod adaptive;
 mod controller;
 mod engine;
 mod import;
+mod installer;
 #[cfg(test)]
 mod live_tests;
+mod maintenance;
 mod mark;
 mod model;
 mod platform;
 mod profile;
 mod session;
+mod soak;
 mod storage;
 mod traffic;
 mod tray;
 mod ui;
+mod update;
 
 use anyhow::{Context, Result, ensure};
 use controller::{Event, Service};
@@ -101,7 +105,9 @@ impl App for Desktop {
         let Some(service) = &self.worker else { return };
         let mut action = None;
         self.view.draw(ui, &self.state, &mut |a| action = Some(a));
-        if let Some(action) = action {
+        if let Some(action) = action
+            && self.smoke.is_none()
+        {
             service.dispatch(&mut self.state, action);
             if self.state.cancelling
                 && let Some(waker) = &self.waker
@@ -190,6 +196,9 @@ impl App for Desktop {
             }
         }
         for command in self.clicks.as_ref().unwrap().try_iter() {
+            if self.smoke.is_some() {
+                continue;
+            }
             match command {
                 tray::Command::Show => show = true,
                 tray::Command::Connect | tray::Command::Disconnect => {
@@ -237,6 +246,7 @@ fn ordinary_resume(args: &[OsString]) -> Option<bool> {
     match args {
         [] => Some(false),
         [arg] if arg == "--startup" => Some(true),
+        [arg] if arg == "--update-restored" => Some(false),
         _ => None,
     }
 }
@@ -271,6 +281,9 @@ fn refresh_startup(pending: &mut bool, state: &mut Snapshot, refresh: impl FnOnc
 }
 
 fn run(smoke: bool) -> Result<()> {
+    if update::handle_helper()? || installer::dispatch()? {
+        return Ok(());
+    }
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     let elevated = args.iter().any(|arg| {
         arg == "--elevated" || arg == "--elevated-startup" || arg == "--elevated-manual"
@@ -295,6 +308,13 @@ fn run(smoke: bool) -> Result<()> {
     };
     let dir = profile.dir.clone();
     let mut state = controller::initial(&dir)?;
+    if matches!(args.as_slice(), [flag] if flag == "--update-restored") && !state.error {
+        state.message = "更新失败，已回退到原版本".into();
+        state.error = true;
+    }
+    if !smoke && state.settings.autostart && matches!(platform::autostart_registered(), Ok(false)) {
+        state.settings.autostart = false;
+    }
     let resume_login = source.filter(|&login| {
         !smoke
             && state.should_resume(login)
@@ -351,11 +371,18 @@ fn run(smoke: bool) -> Result<()> {
     Ok(())
 }
 fn main() -> std::process::ExitCode {
-    let smoke = env::args_os().any(|s| s == "--self-test");
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--soak-test") {
+        return match soak::duration(&args).and_then(soak::run) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(_) => std::process::ExitCode::FAILURE,
+        };
+    }
+    let smoke = args.iter().any(|s| s == "--self-test");
     match run(smoke) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            if !smoke {
+            if !smoke && !env::args_os().any(|s| s == "--verify-setup") {
                 message(&e.to_string());
             }
             std::process::ExitCode::FAILURE
@@ -410,7 +437,8 @@ fn startup_retarget_waits_for_recovery_and_only_runs_once() {
 }
 
 #[test]
-fn ordinary_resume_requires_no_args_or_only_startup() {
+fn ordinary_resume_accepts_only_known_launch_modes() {
+    assert_eq!(ordinary_resume(&["--update-restored".into()]), Some(false));
     assert_eq!(ordinary_resume(&[]), Some(false));
     assert_eq!(ordinary_resume(&["--startup".into()]), Some(true));
     for arg in [

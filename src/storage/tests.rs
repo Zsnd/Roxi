@@ -1,4 +1,134 @@
 use super::*;
+
+fn damaged_files(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("settings-damaged-") && name.ends_with(".dpapi") {
+            files.push(entry.path());
+        }
+    }
+    Ok(files)
+}
+
+#[test]
+fn restore_damaged_preserves_each_original_and_only_replaces_settings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let d = dir.path();
+    let password = "new-configuration-test-secret";
+    let settings = Settings {
+        server: Some(Server {
+            host: "example.org".into(),
+            password: password.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    fs::write(d.join(TRAFFIC_FILE), b"counters")?;
+    let mut originals = vec![
+        b"damaged".to_vec(),
+        vec![],
+        platform::protect(b"not JSON")?,
+        platform::protect(&serde_json::to_vec(&Settings {
+            server: Some(Server::default()),
+            ..Default::default()
+        })?)?,
+    ];
+    for original in &originals {
+        fs::write(d.join(FILE), original)?;
+        assert!(load(d).is_err());
+        restore_damaged(d, &settings)?;
+        assert!(load(d)? == settings);
+        let bytes = fs::read(d.join(FILE))?;
+        assert!(
+            !bytes
+                .windows(password.len())
+                .any(|w| w == password.as_bytes())
+        );
+        assert_eq!(fs::read(d.join(TRAFFIC_FILE))?, b"counters");
+    }
+    let mut retained = damaged_files(d)?
+        .into_iter()
+        .map(fs::read)
+        .collect::<io::Result<Vec<_>>>()?;
+    originals.sort();
+    retained.sort();
+    assert_eq!(originals, retained);
+    assert_eq!(fs::read_dir(d)?.count(), retained.len() + 2);
+    Ok(())
+}
+
+#[test]
+fn restore_damaged_refuses_missing_changed_locked_or_invalid_replacement() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir()?;
+    let d = dir.path();
+    let path = d.join(FILE);
+    let s = Settings::default();
+    assert!(restore_damaged(d, &s).is_err());
+    assert!(!path.exists());
+    fs::write(&path, b"corrupt")?;
+    assert!(load(d).is_err());
+    save(d, &s)?;
+    let changed = fs::read(&path)?;
+    assert!(restore_damaged(d, &s).is_err());
+    assert_eq!(fs::read(&path)?, changed);
+    fs::write(&path, b"corrupt")?;
+    for share in [0, 1, 7] {
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(&path)?;
+        assert!(restore_damaged(d, &s).is_err());
+        drop(lock);
+        assert_eq!(fs::read(&path)?, b"corrupt");
+    }
+    let invalid = Settings {
+        server: Some(Server::default()),
+        ..s
+    };
+    assert!(restore_damaged(d, &invalid).is_err());
+    assert_eq!(fs::read(&path)?, b"corrupt");
+    assert_eq!(fs::read_dir(d)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn restore_damaged_refuses_linked_and_readonly_files() -> Result<()> {
+    use std::os::windows::fs::symlink_file;
+    let dir = tempfile::tempdir()?;
+    let d = dir.path();
+    let target = d.join("other.dpapi");
+    let path = d.join(FILE);
+    fs::write(&target, b"other")?;
+    fs::hard_link(&target, &path)?;
+    assert!(restore_damaged(d, &Settings::default()).is_err());
+    fs::remove_file(&path)?;
+    match symlink_file(&target, &path) {
+        Ok(()) => {
+            assert!(restore_damaged(d, &Settings::default()).is_err());
+            fs::remove_file(&path)?;
+        }
+        // Non-admin accounts may lack SeCreateSymbolicLinkPrivilege.
+        Err(e) if e.raw_os_error() == Some(1314) => {}
+        Err(e) => return Err(e.into()),
+    }
+    assert_eq!(fs::read(&target)?, b"other");
+    fs::write(&path, b"corrupt")?;
+    let normal = fs::metadata(&path)?.permissions();
+    let mut readonly = normal.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly)?;
+    let result = restore_damaged(d, &Settings::default());
+    fs::set_permissions(&path, normal)?;
+    assert!(result.is_err());
+    assert_eq!(fs::read(&path)?, b"corrupt");
+    assert!(damaged_files(d)?.is_empty());
+    Ok(())
+}
+
 fn route(n: u8, expires_ms: i64) -> Memory {
     Memory {
         host: format!("cdn{n}.example.org"),
@@ -462,4 +592,58 @@ fn dpapi_roundtrip_and_remove() {
     assert!(load(d).unwrap().server.is_none());
     fs::write(d.join(FILE), b"malformed").unwrap();
     assert!(load(d).is_err());
+}
+
+#[test]
+fn oversized_original_is_archived_without_loading_it_into_memory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join(FILE);
+    let size = MAX_SETTINGS_BYTES as u64 + 1;
+    fs::File::create(&file)?.set_len(size)?;
+    assert!(load(dir.path()).is_err());
+    restore_damaged(dir.path(), &Settings::default())?;
+    assert!(load(dir.path()).is_ok());
+    assert!(fs::read_dir(dir.path())?.flatten().any(|e| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with("settings-damaged-")
+            && e.metadata().unwrap().len() == size
+    }));
+    Ok(())
+}
+
+#[test]
+fn misplaced_protected_records_never_become_empty_settings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for payload in [
+        r#"{"format":"Roxi/config/1","server":null}"#,
+        r#"{"revision":4,"entries":[]}"#,
+        r#"{"total":[],"monthly":[]}"#,
+    ] {
+        fs::write(
+            dir.path().join(FILE),
+            platform::protect(payload.as_bytes())?,
+        )?;
+        assert!(load(dir.path()).is_err());
+    }
+    assert!(decode_settings(br#"{"autostart":true,"future":1}"#)?.autostart);
+    Ok(())
+}
+#[test]
+fn monthly_exits_must_fit_each_cumulative_exit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let all = Traffic {
+        up: Split::new(100, 90, 10)?,
+        ..Default::default()
+    };
+    let month = Monthly {
+        key: 202612,
+        counts: Traffic {
+            up: Split::new(90, 0, 90)?,
+            ..Default::default()
+        },
+    };
+    save_traffic(dir.path(), &all, &month)?;
+    assert!(load_traffic(dir.path()).is_err());
+    Ok(())
 }

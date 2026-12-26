@@ -15,7 +15,7 @@ cargo run --locked --bin Roxi
 pwsh -NoProfile -File scripts/package.ps1
 ```
 
-发布目录、ZIP 和 SHA-256 校验文件生成在 `dist/`。分发完整目录，保留 `runtime` 中的核心、源码、许可证和规则。仅复制 `target/release/Roxi.exe` 无法独立运行。
+发布目录、便携 ZIP、离线安装 EXE 和 SHA-256 校验文件生成在 `dist/`。分发完整目录，保留 `runtime` 中的核心、源码、许可证和规则。仅复制 `target/release/Roxi.exe` 无法独立运行。
 
 ## 代码结构
 
@@ -29,6 +29,9 @@ pwsh -NoProfile -File scripts/package.ps1
 | [platform](../src/platform/) | Windows 代理、TUN、网络监测、提权和登录启动项 |
 | [storage.rs](../src/storage.rs) · [traffic.rs](../src/traffic.rs) | DPAPI 保护的用户数据与分出口流量统计 |
 | [adaptive](../src/adaptive/) · [core](../core/) | Rust 比较样本和保存选择。Go 在最终规则匹配处采样并执行决定 |
+| [update](../src/update/) | 检查 GitHub 正式版、校验包和版本、替换及失败回退 |
+| [installer](../src/installer/) | 当前用户安装、快捷方式、卸载登记及移除 |
+| [maintenance](../src/maintenance/) | 诊断预览、受 Windows 账户保护的配置备份与恢复 |
 
 `src/<模块>.rs` 为模块入口。实现较长时，子模块与测试位于同名子目录。可复用的静态样本放在 [tests/fixtures](../tests/fixtures/)。运行资源缓存、构建输出和本地测试记录不进入仓库。
 
@@ -52,8 +55,18 @@ pwsh -NoProfile -File scripts/test-core-source.ps1
 本地集成测试覆盖临时 HY2 服务、TLS 证书、TCP 和 UDP 回环、规则解析、同步与回退、桌面窗口和持久化。窗口和托盘的完整自检由打包脚本触发。真实 UAC、系统代理写入、网卡接管及多 VPN 共存需在隔离的 Windows 环境中验证。
 
 - 官方规则下载联调需要网络，运行 `cargo test --release --locked real_update_validates -- --ignored --test-threads=1`。
-- 真实节点联调会发出联网请求。获得授权后，将进程级环境变量 `ROXI_TEST_YAML` 指向本机客户端配置，再运行 `cargo test --release --locked live_tests::verify_real_outbound -- --ignored`。可选的 `ROXI_TEST_CERT_SHA256` 只用于未预设证书指纹的测试配置。
+- 真实节点联调会发出联网请求。获得授权后，将进程级环境变量 `ROXI_TEST_YAML` 指向本机客户端配置，再运行 `cargo test --release --locked live_tests::verify_real_outbound -- --ignored`。可选的 `ROXI_TEST_CERT_SHA256` 只用于未预设证书指纹的测试配置。若要单独验证使用节点主机名作为 SNI 的情况，可显式设置 `ROXI_TEST_HOST_SNI=1`，测试保留证书校验且不改写 YAML。
 - 内核通过 [scripts/build-core.ps1](../scripts/build-core.ps1) 从固定版本上游源码重建。变更内核后，应同步核对发布脚本及客户端中的版本和校验值。重建步骤与本地下载测试见[内核说明](../core/README.md)。
+
+### 发布验收
+
+```powershell
+cargo test --release --locked fifty_clean_restarts -- --ignored --nocapture
+pwsh -NoProfile -File scripts/test-installer.ps1 -Setup .\dist\Roxi-1.0.0-rc.1-windows-x64-setup.exe
+pwsh -NoProfile -File scripts/test-stability.ps1 -Exe .\dist\Roxi-1.0.0-rc.1-windows-x64\Roxi.exe -Seconds 28800
+```
+
+启停测试逐次确认核心进程和两个 TCP 监听端口已释放。耐久测试使用临时配置，仅启用本机监听和桌面统计采样，默认每分钟在 `.tools/soak-*/` 写入 `samples.csv` 和 `status.json`。检查报告中的程序及核心哈希、总时长、内存趋势、句柄、退出码、代理状态和端口回收。此测试不会接管系统网络。正式发布前还需在隔离的 Windows 系统实测安装、升级回退、运行中卸载保护和 F20–F23。正式版使用 `v主版本.次版本.修订号` 标签，上传 ZIP、安装 EXE 和两份同名 `.sha256` 文件。
 
 ## 上游与参考
 

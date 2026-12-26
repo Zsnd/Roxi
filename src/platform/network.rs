@@ -126,11 +126,16 @@ struct Network {
 
 impl Network {
     fn read() -> Result<Self> {
-        let mut adapters = adapters()?;
-        adapters.sort_by_key(|a| a.luid);
-        let mut routes: Vec<_> = route_table()?.iter().filter_map(Route::read).collect();
-        routes.sort();
-        Ok(Self { adapters, routes })
+        Ok(Self::snapshot(
+            adapters()?,
+            route_table()?.iter().filter_map(Route::read).collect(),
+        ))
+    }
+
+    fn snapshot(mut adapters: Vec<Adapter>, mut routes: Vec<Route>) -> Self {
+        adapters.sort_unstable_by_key(|a| a.luid);
+        routes.sort_unstable();
+        Self { adapters, routes }
     }
 
     fn defaults(&self) -> impl Iterator<Item = &Route> {
@@ -524,17 +529,21 @@ pub(super) fn verify_login(state: &Snapshot) -> Result<()> {
     state.verify_released(&Network::read()?)
 }
 
+fn wait_for_retirement(state: &Snapshot) -> Result<Network> {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let net = Network::read()?;
+        if !state.has_residue(&net) || Instant::now() >= until {
+            return Ok(net);
+        }
+        thread::sleep(Duration::from_millis(125));
+    }
+}
+
 pub(super) fn restore(state: &Snapshot) -> Result<String> {
     // Normal shutdown closes the Wintun handle. Give Windows time to retire the
     // device and its DNS configuration before considering any manual clean-up.
-    let until = Instant::now() + Duration::from_secs(2);
-    let current = loop {
-        let net = Network::read()?;
-        if !state.has_residue(&net) || Instant::now() >= until {
-            break net;
-        }
-        thread::sleep(Duration::from_millis(125));
-    };
+    let mut current = wait_for_retirement(state)?;
     let candidates = state.cleanup_candidates(&current)?;
     if !candidates.is_empty() {
         ensure!(is_admin(), "需要管理员权限清理本次 TUN 残留路由");
@@ -558,16 +567,20 @@ pub(super) fn restore(state: &Snapshot) -> Result<String> {
                 }
             }
         }
-        let after = Network::read()?;
-        state.cleanup_candidates(&after)?;
-        ensure!(
-            !after.routes.iter().any(|r| candidates.contains(r)),
-            "TUN 路由仍在使用，请稍后修复"
-        );
-        if after.adapters.iter().any(Adapter::reserved_name) {
-            return Ok("本次 TUN 路由已移除，Windows 中仍有停用的虚拟网卡，未强制卸载驱动".into());
-        }
+        // Route deletion does not imply that Windows has released the
+        // interface. Give it a bounded grace period, never uninstall a device.
+        current = wait_for_retirement(state)?;
     }
+    finish_cleanup(state, &current)
+}
+
+fn finish_cleanup(state: &Snapshot, current: &Network) -> Result<String> {
+    // An inactive adapter still prevents a fresh TUN start. Returning an
+    // error keeps both the durable journal and the manual repair action.
+    ensure!(
+        !state.has_residue(current),
+        "TUN 网卡或路由尚未释放，请稍后重试修复"
+    );
     let changed = state
         .previous
         .defaults()
@@ -613,6 +626,54 @@ mod tests {
             metric: 0,
             protocol: MIB_IPPROTO_NETMGMT,
         }
+    }
+
+    #[test]
+    fn removing_routes_alone_cannot_complete_tun_recovery() {
+        for alias in [NAME, "RouteX"] {
+            let adapter = sample(alias, 2);
+            let state = Snapshot {
+                previous: Network::default(),
+                acquired: Some((adapter.clone(), vec![default_route(2)])),
+            };
+            let mut after = Network {
+                adapters: vec![adapter],
+                routes: vec![],
+            };
+            after.adapters[0].up = false;
+            assert!(
+                finish_cleanup(&state, &after).is_err(),
+                "the adapter still blocks the next TUN start"
+            );
+            after.adapters.clear();
+            after.routes.push(default_route(2));
+            assert!(finish_cleanup(&state, &after).is_err());
+            after.routes.clear();
+            assert!(finish_cleanup(&state, &after).is_ok());
+        }
+    }
+
+    #[test]
+    fn fingerprint_ignores_enumeration_order_but_detects_route_changes() {
+        let mut net = Network {
+            adapters: vec![sample("LAN", 1), sample("Wi-Fi", 2)],
+            routes: vec![default_route(1), default_route(2), default_route(1)],
+        };
+        net.routes[2].metric = 42;
+        let id = Network::snapshot(net.adapters.clone(), net.routes.clone()).fingerprint();
+        net.routes.reverse();
+        net.adapters.reverse();
+        let mut net = Network::snapshot(net.adapters, net.routes);
+        assert_eq!(net.fingerprint(), id);
+        net.routes[0].metric += 1;
+        assert_ne!(net.fingerprint(), id);
+        net.routes[0].metric -= 1;
+        let original = net.routes[0].gateway;
+        net.routes[0].gateway = "192.0.2.2".parse().unwrap();
+        assert_ne!(net.fingerprint(), id);
+        net.routes[0].gateway = original;
+        net.adapters[0].dns.clear();
+        assert_ne!(net.fingerprint(), id);
     }
 
     #[test]

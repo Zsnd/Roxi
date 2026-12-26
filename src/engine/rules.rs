@@ -313,7 +313,12 @@ fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn activate(root: &Path, exe: &Path, candidate: Revision, pack: Pack) -> Result<String> {
+fn activate(
+    root: &Path,
+    runtime: &super::VerifiedRuntime,
+    candidate: Revision,
+    pack: Pack,
+) -> Result<String> {
     ensure!(hashes(&pack) == candidate.hashes, "下载的规则校验不一致");
     for (provider, data) in PROVIDERS.iter().zip(&pack) {
         // The converter's output is named by behavior, shared by six of
@@ -321,7 +326,7 @@ fn activate(root: &Path, exe: &Path, candidate: Revision, pack: Pack) -> Result<
         let test = TempDir::new_in(root)?;
         let file = format!("{}.mrs", provider.id);
         fs::write(test.path().join(&file), data)?;
-        Managed::validate_mrs(exe, test.path(), provider.behavior, &file)
+        Managed::validate_mrs(&runtime.exe, test.path(), provider.behavior, &file)
             .with_context(|| format!("核心无法读取 {} 规则，保留原版本", provider.id))?;
     }
     let mut old = manifest(root);
@@ -389,7 +394,6 @@ pub fn update_rules(dir: &Path, proxy_port: Option<u16>) -> Result<String> {
     if let Some(label) = reuse_if_current(&root, sha, utc)? {
         return Ok(label);
     }
-    let exe = super::verified_exe(false)?;
     // Pin the full snapshot to the same SHA, even if HEAD changes in flight.
     let fetch = |provider: &Provider| -> Result<Vec<u8>> {
         let kind = provider.upstream;
@@ -445,7 +449,8 @@ pub fn update_rules(dir: &Path, proxy_port: Option<u16>) -> Result<String> {
         published_utc: Some(utc.into()),
         hashes: hashes(&pack),
     };
-    activate(&root, &exe, candidate, pack)
+    let runtime = super::verified_exe(false)?;
+    activate(&root, &runtime, candidate, pack)
 }
 
 #[cfg(test)]

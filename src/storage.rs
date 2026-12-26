@@ -7,7 +7,11 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, io, path::Path};
+mod recovery;
+pub use recovery::restore_damaged;
+
 const FILE: &str = "settings.dpapi";
+const MAX_SETTINGS_BYTES: usize = 4 * 1024 * 1024;
 const TRAFFIC_FILE: &str = "traffic-v1.dpapi";
 const ROUTES_FILE: &str = "adaptive-v1.dpapi";
 const PENDING_ROUTES: &str = "adaptive-pending-v1.dpapi";
@@ -343,7 +347,14 @@ pub fn load_traffic(dir: &Path) -> Result<(Traffic, Monthly)> {
         );
     }
     ensure!(
-        m_up.total <= up.total && m_down.total <= down.total,
+        [(m_up, up), (m_down, down)]
+            .into_iter()
+            .all(|(month, total)| {
+                month.total <= total.total
+                    && month.proxy <= total.proxy
+                    && month.direct <= total.direct
+                    && month.other <= total.other
+            }),
         "本月流量超出累计流量"
     );
     Ok((
@@ -373,23 +384,71 @@ pub fn save_traffic(dir: &Path, traffic: &Traffic, month: &Monthly) -> Result<()
     platform::atomic_write(&dir.join(TRAFFIC_FILE), &platform::protect(&data)?)
 }
 
-pub fn load(dir: &Path) -> Result<Settings> {
-    let cipher = match fs::read(dir.join(FILE)) {
-        Ok(v) => v,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
-        Err(e) => return Err(e).context("无法读取用户配置"),
-    };
-    ensure!(cipher.len() <= 4 * 1024 * 1024, "配置异常，已保留原文件");
-    let plain = platform::unprotect(&cipher)?;
-    let settings: Settings = serde_json::from_slice(&plain).context("无法解析已保存的配置")?;
+fn decode_settings(plain: &[u8]) -> Result<Settings> {
+    // All per-user records use DPAPI. Check the record type before Serde's
+    // defaults could turn an unrelated object into an empty configuration.
+    let keys: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
+        serde_json::from_slice(plain).context("无法解析已保存的配置")?;
+    ensure!(
+        !keys.contains_key("format")
+            && [
+                "server",
+                "policy",
+                "capture",
+                "rules",
+                "adaptive",
+                "autostart",
+                "was_running"
+            ]
+            .iter()
+            .any(|key| keys.contains_key(*key)),
+        "配置文件类型不匹配"
+    );
+    let settings: Settings = serde_json::from_slice(plain).context("无法解析已保存的配置")?;
     settings.normalize_saved()
 }
 
-pub fn save(dir: &Path, settings: &Settings) -> Result<()> {
+fn encode_settings(settings: &Settings) -> Result<Vec<u8>> {
     let data = serde_json::to_vec(&settings.normalized()?)?;
     let cipher = platform::protect(&data)?;
-    ensure!(cipher.len() <= 4 * 1024 * 1024, "配置过大，未保存");
-    platform::atomic_write(&dir.join(FILE), &cipher)
+    ensure!(cipher.len() <= MAX_SETTINGS_BYTES, "配置过大，未保存");
+    Ok(cipher)
+}
+
+fn read_settings(file: &fs::File) -> Result<Vec<u8>> {
+    use std::{io::Read, os::windows::fs::MetadataExt};
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            && meta.len() <= MAX_SETTINGS_BYTES as u64,
+        "配置异常，已保留原文件"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_SETTINGS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 == meta.len(), "配置已变更，请重试");
+    Ok(bytes)
+}
+
+pub fn load(dir: &Path) -> Result<Settings> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let file = match fs::File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.join(FILE))
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
+        Err(e) => return Err(e).context("无法读取用户配置"),
+    };
+    decode_settings(&platform::unprotect(&read_settings(&file)?)?)
+}
+
+pub fn save(dir: &Path, settings: &Settings) -> Result<()> {
+    platform::atomic_write(&dir.join(FILE), &encode_settings(settings)?)
 }
 
 #[cfg(test)]

@@ -66,6 +66,7 @@ try {
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
     "$hash  $name.zip" | Set-Content -Encoding ASCII -LiteralPath "$archive.sha256"
     Write-Host "$archive   SHA256 $hash"
+    & "$PSScriptRoot/package-installer.ps1" -Archive $archive -Executable $exe
 } finally {
     Pop-Location
 }

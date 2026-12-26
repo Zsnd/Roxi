@@ -175,7 +175,12 @@ fn adaptive_details_show_automatic_trials_without_per_target_controls() {
 }
 #[test]
 fn home_version_shares_the_wordmark_baseline() {
-    for (theme, width) in [(themes().0, 530.), (themes().1, 640.)] {
+    for (theme, width) in [
+        (themes().0, 530.),
+        (themes().1, 530.),
+        (themes().0, 640.),
+        (themes().1, 640.),
+    ] {
         let mut w = Window::new(theme, width, 500.);
         w.draw();
         w.draw();
@@ -211,6 +216,7 @@ struct Window {
     host: Host,
     ctx: Context,
     target: Offscreen,
+    bounds: (f64, f64),
 }
 
 impl Window {
@@ -227,7 +233,10 @@ impl Window {
                 .bounds()
                 .unwrap();
             assert!(
-                area.x0 >= right && area.x1 <= 530. && area.y0 >= 0. && area.y1 <= 600.,
+                area.x0 >= right
+                    && area.x1 <= self.bounds.0
+                    && area.y0 >= 0.
+                    && area.y1 <= self.bounds.1,
                 "{name} {area:?} previous edge {right}"
             );
             right = area.x1;
@@ -243,6 +252,7 @@ impl Window {
             host: Host::default(),
             ctx,
             target: Offscreen::new(width, height, 1.).unwrap(),
+            bounds: (width.into(), height.into()),
         }
     }
 
@@ -1121,4 +1131,74 @@ fn title_bar_admin_navigation_and_startup_stay_clickable_at_minimum_width() {
     w.click("返回首页");
     assert!(!ui_texts(&w).iter().any(|t| t == "连接"));
     w.open_connections();
+}
+
+#[test]
+fn maintenance_controls_stay_off_home_and_fit_both_themes() {
+    for (theme, width) in [
+        (themes().0, 530.),
+        (themes().1, 530.),
+        (themes().0, 640.),
+        (themes().1, 640.),
+    ] {
+        let mut w = Window::new(theme, width, 500.);
+        w.draw();
+        w.draw();
+        let has = |w: &Window, s: &str| {
+            w.ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(s) || n.value() == Some(s))
+        };
+        assert!(!has(&w, "检查新版"));
+        w.click("手动配置");
+        w.click("更新与维护");
+        for label in ["检查新版", "备份配置", "恢复配置", "诊断"] {
+            assert!(has(&w, label), "missing {label}");
+        }
+        w.controls_fit(&["备份配置", "恢复配置", "诊断"]);
+        w.click("诊断");
+        assert!(has(&w, "导出"));
+        w.click("返回");
+        assert!(has(&w, "检查新版"));
+        assert!(w.host.actions.is_empty());
+    }
+}
+
+#[test]
+fn restored_profile_invalidates_stale_credentials_before_the_next_edit() {
+    let mut w = Window::new(themes().0, 530., 500.);
+    w.host.view.page = Page::Network;
+    w.host.view.preview = Some(Server {
+        host: "stale.test".into(),
+        ..Default::default()
+    });
+    w.host.view.diagnostics = Some("old".into());
+    w.host.snapshot.restored_id = 1;
+    w.draw();
+    assert!(w.host.view.preview.is_none());
+    assert!(w.host.view.diagnostics.is_none());
+    assert!(matches!(w.host.view.page, Page::Network));
+}
+
+#[test]
+fn damaged_profile_exposes_restore_and_keeps_backup_disabled() {
+    let mut w = Window::new(themes().0, 530., 500.);
+    w.host.snapshot.repair_only = true;
+    w.draw();
+    w.click("恢复配置");
+    assert!(matches!(w.host.view.page, Page::Network));
+    w.draw();
+    let tree = w.ctx.accessibility();
+    let disabled = |name: &str| {
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name))
+            .unwrap()
+            .1
+            .is_disabled()
+    };
+    assert!(disabled("备份配置"));
+    assert!(!disabled("恢复配置"));
 }

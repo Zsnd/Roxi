@@ -9,6 +9,64 @@ use std::{
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[test]
+#[ignore = "Uses isolated copies of the staged core and Wintun, never starts them"]
+fn verified_runtime_stays_pinned_until_the_last_consumer_exits() -> Result<()> {
+    let temp = TempDir::new()?;
+    let base = temp.path().join("runtime");
+    fs::create_dir(&base)?;
+    let exe = base.join("mihomo.exe");
+    let dll = base.join("wintun.dll");
+    fs::copy(runtime().join("mihomo.exe"), &exe)?;
+    assert!(verified_exe_in(&base, true).is_err());
+    fs::copy(runtime().join("wintun.dll"), &dll)?;
+    let active = verified_exe_in(&base, true)?;
+    let converter = verified_exe_in(&base, false)?;
+    drop(active);
+    for path in [&exe, &dll] {
+        assert!(
+            File::options().write(true).open(path).is_err(),
+            "verified payload remained writable"
+        );
+        assert!(
+            fs::rename(path, temp.path().join("other")).is_err(),
+            "verified payload could be moved"
+        );
+    }
+    assert!(fs::rename(&base, temp.path().join("other")).is_err());
+    drop(converter);
+    fs::write(&dll, b"wrong")?;
+    assert!(verified_exe_in(&base, false).is_err());
+    fs::remove_file(dll)?;
+    fs::write(&exe, b"wrong")?;
+    assert!(verified_exe_in(&base, false).is_err());
+    fs::rename(&base, temp.path().join("other"))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Uses a disposable directory junction and the staged core. Requires PowerShell 7"]
+fn verified_runtime_rejects_a_junction_even_when_the_payload_is_valid() -> Result<()> {
+    let temp = TempDir::new()?;
+    let base = temp.path().join("runtime");
+    let original = temp.path().join("payload");
+    fs::create_dir(&original)?;
+    fs::copy(runtime().join("mihomo.exe"), original.join("mihomo.exe"))?;
+    drop(verified_exe_in(&original, false)?);
+    let created = Command::new("pwsh.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("ROXI_TEST_LINK", &base)
+        .env("ROXI_TEST_PAYLOAD", &original)
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "New-Item -ItemType Junction -Path $env:ROXI_TEST_LINK -Target $env:ROXI_TEST_PAYLOAD -ErrorAction Stop | Out-Null"])
+        .status()?;
+    ensure!(created.success() && base.is_dir(), "测试目录联接创建失败");
+    assert!(verified_exe_in(&base, false).is_err());
+    fs::remove_dir(&base)?;
+    assert!(original.join("mihomo.exe").is_file());
+    Ok(())
+}
+
+#[test]
 fn extracts_real_exit_ports_and_bytes_without_counting_inner_dns() {
     let mut item = json!({"id":"a", "metadata":{"destinationPort":"443","type":"Mixed"},
         "chains":["HY2","DIRECT"],"upload":9876543210u64,"download":15});
@@ -190,7 +248,7 @@ fn core_can_parse_tun_configuration() -> Result<()> {
     assert_eq!(cfg["tun"]["device"], "Roxi");
     assert_eq!(cfg["dns"]["ipv6"], true);
     assert_eq!(cfg["proxies"][0]["skip-cert-verify"], false);
-    Managed::launch(&verified_exe(true)?, work.path(), &cfg, true)?.expect_success()
+    Managed::launch(&verified_exe(true)?.exe, work.path(), &cfg, true)?.expect_success()
 }
 
 #[test]
@@ -620,7 +678,7 @@ fn local_hy2(work: &Path) -> Result<(Managed, Settings, String)> {
             "users":{"test-user":server.password},"certificate":pem["cert"],"private-key":pem["key"]}],
         "rules":["MATCH,DIRECT"]
     });
-    let relay = Managed::launch(&verified_exe(false)?, work, &inbound, false)?;
+    let relay = Managed::launch(&verified_exe(false)?.exe, work, &inbound, false)?;
     Ok((relay, s, pem["pin"].as_str().unwrap().to_owned()))
 }
 
@@ -763,5 +821,37 @@ fn blocked_child_input_obeys_the_start_deadline() -> Result<()> {
     assert!(err.to_string().contains("已取消"));
     assert!(start.elapsed() < Duration::from_secs(3));
     fs::remove_file(exe)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "50 real starts of the staged core. Loopback only, no OS capture."]
+fn fifty_clean_restarts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for i in 1..=50 {
+        let start = std::time::Instant::now();
+        let mut core = Core::start(dir.path(), &settings())?;
+        let ports = [core.port, core.ctl];
+        core.stats()?;
+        assert!(core.process.owns_ports(ports[0], ports[1])?);
+        let startup = start.elapsed().as_millis();
+        core.stop();
+        ensure!(!core.process.running(), "cycle {i} leaked process");
+        for port in ports {
+            ensure!(
+                TcpStream::connect_timeout(
+                    &([127, 0, 0, 1], port).into(),
+                    Duration::from_millis(25)
+                )
+                .is_err(),
+                "cycle {i} leaked listener"
+            );
+        }
+        drop(core);
+        println!(
+            "cycle {i} start_ms={startup} total_ms={}",
+            start.elapsed().as_millis()
+        );
+    }
     Ok(())
 }

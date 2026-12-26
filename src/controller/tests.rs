@@ -758,3 +758,230 @@ fn persistence_rejects_bad_settings_and_never_promotes_drafts() {
     w.request(1, Action::Cancel);
     assert!(w.pending.is_none() && w.s.confirmation.is_none());
 }
+
+#[test]
+fn last_error_is_classified_without_retaining_the_failure_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _) = mpsc::channel();
+    let mut worker = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    worker.fail("节点不可达 secret.example.org");
+    worker.info("");
+    assert!(worker.s.last_error.is_some());
+    assert!(worker.s.message.is_empty());
+    worker.request(0, Action::Repair);
+    assert_eq!(worker.s.last_repair, Some(true));
+}
+
+#[test]
+fn idle_worker_backs_off_without_delaying_background_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _) = mpsc::channel();
+    let mut w = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    assert_eq!(w.poll_interval(), SECOND);
+    w.ping = Some(thread::spawn(|| String::from("done")));
+    assert_eq!(w.poll_interval(), POLL);
+    w.tick(false);
+    w.ping.take();
+    assert_eq!(w.poll_interval(), SECOND);
+}
+
+#[test]
+fn restore_requires_confirmation_and_keeps_startup_and_totals() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (tx, _) = mpsc::channel();
+    let mut w = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    let original = w.s.settings.clone();
+    let changed = Settings {
+        autostart: !original.autostart,
+        policy: Policy::Direct,
+        ..original.clone()
+    };
+    w.s.cumulative.down = Split::new(100, 50, 50)?;
+    for choice in [Action::Cancel, Action::Confirm] {
+        assert!(!w.request(0, Action::Restore(Box::new(changed.clone()))));
+        assert!(w.s.confirmation.is_some());
+        assert_eq!(w.s.settings.policy, original.policy);
+        assert!(!dir.path().join("settings.dpapi").exists());
+        assert!(!w.request(0, choice));
+        assert!(w.s.confirmation.is_none());
+    }
+    assert!(!w.s.error, "{}", w.s.message);
+    let saved = storage::load(dir.path())?;
+    assert_eq!(saved.policy, Policy::Direct);
+    assert_eq!(saved.autostart, original.autostart);
+    assert_eq!(w.s.cumulative.down.total, 100);
+    Ok(())
+}
+
+#[test]
+fn quiet_core_skips_repaints_but_delivers_short_connections_and_stopped_rates() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (tx, rx) = mpsc::channel();
+    let mut w = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    let start = w.last_sample;
+    let sample = |n, items| Ok((Split::new(n, n, 0).unwrap(), Split::default(), items));
+    w.record_stats(start + SECOND, sample(0, vec![]));
+    assert!(rx.try_recv().is_err());
+    w.record_stats(
+        start + SECOND + POLL,
+        sample(
+            0,
+            vec![crate::model::Connection {
+                id: "short".into(),
+                ..Default::default()
+            }],
+        ),
+    );
+    w.record_stats(start + SECOND * 2, sample(0, vec![]));
+    assert!(
+        matches!(rx.try_recv(),Ok(Event::State(s)) if s.recent.len()==1 && !s.recent[0].active)
+    );
+    for i in 3..=5 {
+        w.record_stats(start + SECOND * i, sample(100, vec![]));
+    }
+    assert!(matches!(rx.try_recv(),Ok(Event::State(s)) if s.traffic.up_speed.total==100));
+    assert!(matches!(rx.try_recv(),Ok(Event::State(s)) if s.traffic.up_speed.total==0));
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn resume_rechecks_even_a_successful_cached_transport_before_returning_to_normal_polling() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _) = mpsc::channel();
+    let mut w = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    let now = Instant::now();
+    w.s.exit_delay = "stale".into();
+    w.retries = 5;
+    w.network_changed(now, "new".into());
+    assert!(w.s.exit_delay.is_empty());
+    assert_eq!(w.next_probe, now);
+    assert_eq!(w.retries, 0);
+    w.finish_probe(now, true);
+    assert_eq!(w.next_probe, now + SECOND * 10);
+    w.finish_probe(now + SECOND * 10, true);
+    assert_eq!(w.next_probe, now + SECOND * 100);
+    w.network_changed(now, "next".into());
+    w.finish_probe(now, false);
+    assert_eq!(w.next_probe, now + SECOND * 4);
+    w.finish_probe(now + SECOND * 4, true);
+    assert_eq!(w.next_probe, now + SECOND * 94);
+}
+
+#[test]
+fn broken_settings_allow_only_explicit_backup_restore_without_network_takeover() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("settings.dpapi");
+    std::fs::write(&file, b"damaged")?;
+    let (tx, _) = mpsc::channel();
+    let mut w = Worker::new(
+        dir.path().into(),
+        initial(dir.path())?,
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    assert!(w.s.error && w.s.repair_only && !w.s.recovery);
+    w.request(0, Action::Save(Settings::default()));
+    assert_eq!(std::fs::read(&file)?, b"damaged");
+    w.request(
+        0,
+        Action::Restore(Box::new(Settings {
+            policy: Policy::Direct,
+            ..Default::default()
+        })),
+    );
+    assert!(w.s.confirmation.is_some());
+    assert_eq!(std::fs::read(&file)?, b"damaged");
+    w.request(0, Action::Confirm);
+    assert!(
+        !w.s.repair_only && !w.s.error && !w.s.settings.was_running,
+        "{}",
+        w.s.message
+    );
+    assert_eq!(storage::load(dir.path())?.policy, Policy::Direct);
+    Ok(())
+}
+
+#[test]
+fn partial_cleanup_after_confirmed_restore_refreshes_editors() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir(dir.path().join("adaptive-v1.dpapi"))?;
+    let (tx, _) = mpsc::channel();
+    let mut w = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    assert!(w.s.settings.adaptive);
+    w.request(
+        0,
+        Action::Restore(Box::new(Settings {
+            adaptive: false,
+            ..Default::default()
+        })),
+    );
+    w.request(0, Action::Confirm);
+    assert!(!storage::load(dir.path())?.adaptive);
+    assert!(w.s.error && w.s.message.contains("配置已恢复"));
+    assert_eq!((w.s.rules_save_id, w.s.restored_id), (1, 1));
+    Ok(())
+}
+#[test]
+fn app_handoff_requires_saved_totals_and_blocks_competing_rules() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (tx, _) = mpsc::channel();
+    let mut w = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    w.s.app_update = AppUpdate::Preparing;
+    w.s.active_rules = Some("old".into());
+    w.s.rules_version = "pending".into();
+    w.start_update(true);
+    assert!(!w.s.updating && w.update.is_none() && w.s.update_status.is_empty());
+    let target = dir.path().join("traffic-v1.dpapi");
+    std::fs::create_dir(&target)?;
+    w.traffic_dirty = true;
+    assert!(w.release_for_upgrade().is_err());
+    assert!(w.traffic_dirty);
+    std::fs::remove_dir(target)?;
+    w.release_for_upgrade()?;
+    assert!(!w.traffic_dirty);
+    Ok(())
+}

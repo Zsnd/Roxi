@@ -139,7 +139,7 @@ impl Worker {
         if self.session.is_none() {
             return;
         }
-        if !eligible(&self.s, &self.network) {
+        if self.settling || !eligible(&self.s, &self.network) {
             if self.learning.lab.active() || self.learning.monitor.is_some() {
                 if let Err(e) = self.clear_learning() {
                     self.fail(e.to_string())

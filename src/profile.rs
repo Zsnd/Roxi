@@ -1,15 +1,22 @@
 //! Preserve the current user's RouteX files during the first launch of Roxi.
 
 use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io,
-    os::windows::fs::MetadataExt,
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
 
 pub(crate) struct Profile {
     pub dir: PathBuf,
@@ -94,6 +101,65 @@ fn migrate(local: &Path, source: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// Called with BOTH instance locks held. A crash after publishing the profile
+// can leave two active journals, so retry this comparison on later launches.
+// Only retire a byte-identical copy, and never overwrite a previous backup.
+fn retire_migrated_journal(legacy: &Path, current: &Path) -> Result<()> {
+    let old = legacy.join("network-v1.dpapi");
+    let new = current.join("network-v1.dpapi");
+    if !exists(&old, false)? || !exists(&new, false)? {
+        return Ok(());
+    }
+    let journal = |path: &Path, active: bool| -> Result<_> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(active)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(if active {
+                FILE_SHARE_READ
+            } else {
+                FILE_SHARE_READ | FILE_SHARE_DELETE
+            })
+            .open(path)?;
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "网络记录路径异常"
+        );
+        let mut hash = Sha256::new();
+        let size = io::copy(&mut file, &mut hash)?;
+        Ok((file, size, hash.finalize()))
+    };
+    let (_original, len, old_hash) = journal(&old, false)?;
+    let (copy, copied, new_hash) = journal(&new, true)?;
+    if len == 0 || len != copied || old_hash != new_hash {
+        return Ok(());
+    }
+    copy.sync_all()?;
+    let backup = legacy.join(format!(
+        "network-v1.migrated-{}.dpapi",
+        uuid::Uuid::new_v4()
+    ));
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    // SAFETY: both paths are NUL-terminated and valid during this call.
+    if unsafe {
+        MoveFileExW(
+            wide(&old).as_ptr(),
+            wide(&backup).as_ptr(),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
 fn acquire(dir: &Path, elevated: bool, autostart: bool) -> Result<Option<fs::File>> {
     fs::create_dir_all(dir)?;
     let lock = dir.join("instance.lock");
@@ -151,6 +217,9 @@ pub(crate) fn open(local: &Path, elevated: bool, login: bool) -> Result<Option<P
     let Some(active) = acquire(&dir, elevated, login)? else {
         return Ok(None);
     };
+    if previous.is_some() {
+        retire_migrated_journal(&legacy, &dir).context("无法核对旧版网络记录，已保留原文件。")?;
+    }
     Ok(Some(Profile {
         dir,
         _active: active,

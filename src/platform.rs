@@ -39,7 +39,7 @@ pub use ping::{PingResult, node_ping};
 pub use proxy::{
     ProxyAccess, Snapshot as ProxySnapshot, enable_proxy, previous_proxy, proxy_conflict,
 };
-pub use startup::{refresh_autostart, set_autostart};
+pub use startup::{autostart_registered, refresh_autostart, set_autostart};
 
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()

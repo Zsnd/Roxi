@@ -391,6 +391,28 @@ impl UiState {
         state: &Snapshot,
         send: &mut dyn FnMut(Action),
     ) {
+        if let Some(report) = self.diagnostics.as_ref() {
+            let mut close = false;
+            ui.card().rounded(14).p(CARD_PADDING).gap(8).children(|ui| {
+                ui.row().items_center().w_fill().gap(8).children(|ui| {
+                    close = ui.button("返回").icon(Icon::ArrowLeft).ghost().clicked();
+                    ui.heading("诊断预览");
+                    ui.spacer();
+                    if ui.button("导出").primary().clicked() {
+                        self.notice = crate::maintenance::export_diagnostics(report)
+                            .err()
+                            .map(|e| e.to_string());
+                    }
+                });
+                for line in report.lines().filter(|s| !s.is_empty()) {
+                    ui.text(line).text_sm().w_fill();
+                }
+            });
+            if close {
+                self.diagnostics = None;
+            }
+            return;
+        }
         let pending = state.pending_rules();
         let danger = ui.theme().danger;
         ui.card().rounded(14).p(CARD_PADDING).gap(8).children(|ui| {
@@ -408,7 +430,12 @@ impl UiState {
                     .outline()
                     .icon(Icon::Refresh)
                     .loading(state.updating)
-                    .disabled(state.busy || state.updating || state.repair_only)
+                    .disabled(
+                        state.busy
+                            || state.updating
+                            || state.repair_only
+                            || state.app_update == AppUpdate::Preparing,
+                    )
                     .clicked()
                 {
                     send(Action::Update);
@@ -432,6 +459,68 @@ impl UiState {
                     .when(state.update_issue.is_some(), |t| t.text_color(danger))
                     .when(state.update_issue.is_none(), |t| t.muted());
             }
+        });
+        ui.card().rounded(14).p(CARD_PADDING).gap(8).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.heading(concat!("Roxi v", env!("CARGO_PKG_VERSION")));
+                ui.spacer();
+                let label = match &state.app_update {
+                    AppUpdate::Idle => "检查新版",
+                    AppUpdate::Current => "暂无新版",
+                    AppUpdate::Failed => "重新检查",
+                    AppUpdate::Checking => "检查中",
+                    AppUpdate::Preparing => "更新中",
+                    AppUpdate::Available(version) => {
+                        ui.text(format!("v{version}")).text_sm().muted();
+                        "更新并重启"
+                    }
+                };
+                if ui
+                    .button(label)
+                    .outline()
+                    .loading(state.app_update.busy())
+                    .disabled(
+                        state.busy
+                            || state.app_update.busy()
+                            || state.recovery
+                            || state.repair_only,
+                    )
+                    .clicked()
+                {
+                    send(Action::UpdateApp)
+                }
+            });
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                let locked = state.busy || state.app_update.busy();
+                if ui
+                    .button("备份配置")
+                    .outline()
+                    .disabled(locked || state.repair_only)
+                    .clicked()
+                {
+                    self.notice = crate::maintenance::backup(&state.settings)
+                        .err()
+                        .map(|e| e.to_string());
+                }
+                if ui
+                    .button("恢复配置")
+                    .outline()
+                    .disabled(locked || state.connected || state.recovery)
+                    .clicked()
+                {
+                    self.notice = None;
+                    match crate::maintenance::restore(&state.settings) {
+                        Ok(Some(config)) => send(Action::Restore(Box::new(config))),
+                        Ok(None) => {}
+                        Err(e) => self.notice = Some(e.to_string()),
+                    }
+                }
+                ui.spacer();
+                if ui.button("诊断").ghost().clicked() {
+                    self.diagnostics = Some(crate::maintenance::diagnostics(state));
+                    self.notice = None;
+                }
+            });
         });
         ui.row().w_fill().items_center().gap(10).children(|ui| {
             if state.recovery

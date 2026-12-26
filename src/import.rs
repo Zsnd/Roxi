@@ -85,15 +85,34 @@ fn limited_file(path: &Path) -> Result<String> {
 
 fn read_ca(source: &Path, name: &str) -> Result<String> {
     // Never follow an arbitrary UNC path or a symlink in an untrusted configuration.
-    let filename = name
-        .strip_prefix("./")
-        .or_else(|| name.strip_prefix(".\\"))
-        .unwrap_or(name);
+    use std::{
+        os::windows::fs::MetadataExt,
+        path::{Component, Prefix},
+    };
+    let parent = source.parent().context("找不到配置目录")?;
+    let supplied = Path::new(name);
+    // Compare the directories lexically, before issuing any filesystem call.
+    // Even for an absolute path we only ever open a child of the user-picked
+    // YAML directory. Never canonicalize a network path from the YAML.
+    let filename = if supplied.is_absolute() {
+        ensure!(
+            matches!(supplied.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+                && supplied.parent() == Some(parent),
+            "CA 必须与 YAML 位于同一文件夹"
+        );
+        supplied
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("CA 文件名无效")?
+    } else {
+        name.strip_prefix("./")
+            .or_else(|| name.strip_prefix(".\\"))
+            .unwrap_or(name)
+    };
     ensure!(
         !filename.is_empty() && !filename.contains(['/', '\\', ':']),
         "CA 只支持 YAML 同目录的文件名"
     );
-    let parent = source.parent().context("找不到配置目录")?;
     let cert = parent.join(filename);
     ensure!(
         matches!(
@@ -104,6 +123,13 @@ fn read_ca(source: &Path, name: &str) -> Result<String> {
             Some("pem" | "crt" | "cer")
         ),
         "请选择使用 PEM、CRT 或 CER 证书的配置"
+    );
+    let attributes = fs::symlink_metadata(&cert)
+        .context("请将 CA 证书与 YAML 放在同一文件夹")?
+        .file_attributes();
+    ensure!(
+        attributes & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "请使用同目录的 CA 文件"
     );
     let resolved = fs::canonicalize(&cert).context("请将 CA 证书与 YAML 放在同一文件夹")?;
     ensure!(

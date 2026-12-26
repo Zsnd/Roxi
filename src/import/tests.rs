@@ -82,3 +82,23 @@ fn minimal_hy2_yaml_and_tls_policy() {
         );
     }
 }
+
+#[test]
+fn absolute_ca_must_point_to_the_selected_local_yaml_directory() -> Result<()> {
+    let local = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let yaml = local.path().join("node.yaml");
+    let ca = local.path().join("证书.crt");
+    fs::write(&ca, "fixture")?;
+    let external = other.path().join("证书.crt");
+    fs::write(&external, "other")?;
+    assert_eq!(read_ca(&yaml, ca.to_str().unwrap())?, "fixture");
+    assert_eq!(
+        read_ca(&yaml, &ca.to_string_lossy().replace('\\', "/"))?,
+        "fixture"
+    );
+    assert!(read_ca(&yaml, external.to_str().unwrap()).is_err());
+    assert!(read_ca(&yaml, &format!("{}:ads.crt", ca.display())).is_err());
+    assert!(read_ca(&yaml, local.path().join("a/../证书.crt").to_str().unwrap()).is_err());
+    Ok(())
+}

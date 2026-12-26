@@ -57,7 +57,21 @@ fn migrates_dpapi_traffic_and_cache_without_reencrypting_or_replaying_state() ->
         .into_iter()
         .chain(["settings.dpapi", "traffic-v1.dpapi"])
     {
-        assert_eq!(fs::read(old.join(name))?, fs::read(session.dir.join(name))?);
+        let old_file = if name == "network-v1.dpapi" {
+            assert!(!old.join(name).exists());
+            let backup = fs::read_dir(&old)?
+                .filter_map(Result::ok)
+                .find(|f| {
+                    f.file_name()
+                        .to_string_lossy()
+                        .starts_with("network-v1.migrated-")
+                })
+                .unwrap();
+            backup.path()
+        } else {
+            old.join(name)
+        };
+        assert_eq!(fs::read(old_file)?, fs::read(session.dir.join(name))?);
     }
     for name in ["session-test", "show-window", "rules/v2/.update.tmp"] {
         assert!(!session.dir.join(name).exists());
@@ -77,6 +91,31 @@ fn migrates_dpapi_traffic_and_cache_without_reencrypting_or_replaying_state() ->
     let reopened = open(local.path(), true, false)?.unwrap();
     assert!(!reopened.dir.join("network-v1.dpapi").exists());
     assert_eq!(fs::read(reopened.dir.join("settings.dpapi"))?, b"newer");
+    Ok(())
+}
+
+#[test]
+fn never_retire_a_different_or_unconfirmed_network_journal() -> Result<()> {
+    let local = tempfile::tempdir()?;
+    let new = local.path().join("Roxi");
+    let old = local.path().join("RouteX");
+    fs::create_dir(&new)?;
+    fs::create_dir(&old)?;
+    let journal = old.join("network-v1.dpapi");
+    let current = new.join("network-v1.dpapi");
+    fs::write(&journal, b"first")?;
+    fs::write(&current, b"other")?;
+    drop(open(local.path(), false, true)?);
+    assert_eq!(fs::read(&journal)?, b"first");
+    assert_eq!(fs::read(&current)?, b"other");
+    fs::write(&current, b"first")?;
+    let lock = acquire(&new, false, true)?.unwrap();
+    assert!(open(local.path(), false, true)?.is_none());
+    assert_eq!(fs::read(&journal)?, b"first");
+    drop(lock);
+    drop(open(local.path(), false, true)?);
+    assert!(!journal.exists());
+    assert_eq!(fs::read(current)?, b"first");
     Ok(())
 }
 

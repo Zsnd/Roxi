@@ -8,6 +8,11 @@ use std::{path::PathBuf, time::Duration};
 fn verify_real_outbound() -> Result<()> {
     let path = PathBuf::from(std::env::var_os("ROXI_TEST_YAML").context("请设置 ROXI_TEST_YAML")?);
     let mut server = import::read_yaml(&path)?;
+    // Test the UI's "use the server host" option without modifying the
+    // supplied YAML, its CA or its certificate pin. Never retry automatically.
+    if std::env::var_os("ROXI_TEST_HOST_SNI").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        server.sni = server.host.clone();
+    }
     // Opt in separately to the same explicit certificate pin that can be
     // entered in the UI. Never replace a pin already present in a profile.
     if let Some(pin) = std::env::var_os("ROXI_TEST_CERT_SHA256") {

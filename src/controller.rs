@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 mod edits;
 mod learning;
+mod release;
 use edits::Request;
 use std::{
     path::{Path, PathBuf},
@@ -129,8 +130,7 @@ pub fn initial(dir: &Path) -> Result<Snapshot> {
     let recovery = platform::recovery_pending(dir);
     let (settings, repair_only) = match storage::load(dir) {
         Ok(s) => (s, false),
-        Err(_) if recovery => (Settings::default(), true),
-        Err(e) => return Err(e),
+        Err(_) => (Settings::default(), true),
     };
     let totals = storage::load_traffic(dir);
     let traffic_read_only = totals.is_err();
@@ -143,9 +143,11 @@ pub fn initial(dir: &Path) -> Result<Snapshot> {
         traffic_read_only,
         repair_only,
         recovery,
-        error: recovery || traffic_read_only,
+        error: recovery || traffic_read_only || repair_only,
         admin: platform::is_admin(),
-        message: if repair_only {
+        message: if repair_only && !recovery {
+            "配置无法读取，已保留原文件。请从备份恢复。".into()
+        } else if repair_only {
             "配置无法读取，请先修复网络。为保护原文件，当前仅允许恢复操作。".into()
         } else if recovery {
             "上次退出时未完成清理，请先检查并恢复网络。".into()
@@ -206,6 +208,8 @@ fn clock() -> String {
     )
 }
 struct Worker {
+    release: Option<JoinHandle<Result<release::Outcome>>>,
+    cancel_release: Arc<AtomicBool>,
     learning: learning::Learning,
     dir: PathBuf,
     s: Snapshot,
@@ -216,6 +220,8 @@ struct Worker {
     flags: Arc<Signals>,
     tracker: Tracker,
     traffic_dirty: bool,
+    rows_changed: bool,
+    settling: bool,
     next_traffic_save: Instant,
     next_stats: Instant,
     last_sample: Instant,
@@ -248,6 +254,8 @@ impl Worker {
         );
         Self {
             dir,
+            release: None,
+            cancel_release: Default::default(),
             s,
             learning: Default::default(),
             session: None,
@@ -257,6 +265,8 @@ impl Worker {
             flags,
             tracker: Tracker::default(),
             traffic_dirty: false,
+            rows_changed: false,
+            settling: false,
             next_traffic_save: now + TRAFFIC_SAVE_INTERVAL,
             next_stats: now,
             last_sample: now,
@@ -297,11 +307,27 @@ impl Worker {
     }
     fn fail(&mut self, message: impl Into<String>) {
         self.s.message = message.into();
+        self.s.last_error = Some(crate::maintenance::classify(&self.s.message));
         self.s.error = true;
+    }
+    fn poll_interval(&self) -> Duration {
+        // Commands wake recv_timeout immediately. Only results produced by
+        // background jobs and live traffic need the shorter polling cadence.
+        if self.session.is_none()
+            && self.release.is_none()
+            && self.update.is_none()
+            && self.ping.is_none()
+            && self.exit_test.is_none()
+            && self.probe.is_none()
+        {
+            SECOND
+        } else {
+            POLL
+        }
     }
     fn run(&mut self, rx: Receiver<(u64, Request)>, allow_updates: bool) {
         loop {
-            match rx.recv_timeout(POLL) {
+            match rx.recv_timeout(self.poll_interval()) {
                 Err(RecvTimeoutError::Disconnected) => break,
                 Ok((_, request)) if matches!(request.action, Action::Quit) => {
                     if self.allow_exit() {
@@ -315,12 +341,16 @@ impl Worker {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            if self.finish_release() {
+                break;
+            }
             self.tick(allow_updates);
         }
         if let Err(e) = self.disconnect() {
             self.fail(format!("网络清理未完成，重启后可修复。{e}"));
             self.publish();
         }
+        self.cancel_preparation();
         self.emit(Event::Exit);
     }
     fn allow_exit(&mut self) -> bool {
@@ -372,12 +402,28 @@ impl Worker {
         Ok(())
     }
 
+    fn network_changed(&mut self, now: Instant, net: String) {
+        if let Err(e) = self.clear_learning() {
+            self.fail(e.to_string());
+        }
+        self.network = net;
+        self.retries = 0;
+        self.next_probe = now;
+        self.clear_probes();
+        self.settling = self.s.settings.policy != Policy::Direct;
+        self.publish();
+    }
+
     fn finish_probe(&mut self, now: Instant, connected: bool) {
+        let settling = std::mem::take(&mut self.settling);
         self.s.node_unhealthy = !connected && self.s.settings.policy != Policy::Direct;
         if connected {
             self.start_exit_test();
             self.retries = 0;
-            self.next_probe = now + SECOND * 90;
+            // A pooled QUIC stream may still open immediately after wake.
+            // Confirm again after the network has settled, without dropping
+            // established downloads or re-applying system proxy settings.
+            self.next_probe = now + SECOND * if settling { 10 } else { 90 };
         } else if self.s.settings.policy != Policy::Direct {
             self.exit_test = None;
             self.s.exit_delay.clear();
@@ -391,6 +437,7 @@ impl Worker {
     }
 
     fn clear_probes(&mut self) {
+        self.settling = false;
         self.probe = None;
         self.ping = None;
         self.s.node_ping.clear();
@@ -448,6 +495,7 @@ impl Worker {
                 "申请权限并重启"
             }
             Action::Repair => "恢复网络",
+            Action::Restore(_) => "恢复配置",
             Action::Connect | Action::Resume { .. } if self.s.settings.capture == Capture::Tun => {
                 "启用 TUN"
             }
@@ -531,7 +579,11 @@ impl Worker {
             !self.s.repair_only
                 || matches!(
                     action,
-                    Action::Repair | Action::Elevate | Action::Cancel | Action::Quit
+                    Action::Repair
+                        | Action::Elevate
+                        | Action::Cancel
+                        | Action::Quit
+                        | Action::Restore(_)
                 ),
             "已保留无法读取的配置。请修复网络，再检查用户目录下的 settings.dpapi。"
         );
@@ -659,7 +711,9 @@ impl Worker {
                         "检查上次会话，只撤销仍属于 Roxi 的网络改动。".into(),
                     );
                 } else {
-                    self.info(platform::recover(&self.dir)?);
+                    let result = platform::recover(&self.dir);
+                    self.s.last_repair = Some(result.is_ok());
+                    self.info(result?);
                 }
             }
             Action::Elevate => {
@@ -674,6 +728,57 @@ impl Worker {
             }
             Action::Clear => self.s.recent.clear(),
             Action::Update => self.start_update(true),
+            Action::UpdateApp => self.start_release()?,
+            Action::Restore(next) => {
+                ensure!(
+                    self.session.is_none() && !platform::recovery_pending(&self.dir),
+                    "请先停止代理并完成网络恢复"
+                );
+                ensure!(!self.s.app_update.busy(), "请等待版本检查或更新完成");
+                if !confirmed {
+                    self.ask(
+                        Action::Restore(next),
+                        if self.s.repair_only {
+                            "保留损坏的原文件，用备份恢复配置？流量和开机启动项保持不变。"
+                        } else {
+                            "用备份替换服务器、分流规则和代理设置？流量统计与开机启动保持不变。"
+                        }
+                        .into(),
+                    );
+                } else {
+                    let mut next = next.normalized()?;
+                    let mut cleanup_failed = false;
+                    if self.s.repair_only {
+                        next.autostart = platform::autostart_registered()?;
+                        next.was_running = false;
+                        storage::restore_damaged(&self.dir, &next)?;
+                        self.s.settings = next;
+                        self.s.repair_only = false;
+                        cleanup_failed =
+                            !self.s.settings.adaptive && storage::forget_routes(&self.dir).is_err();
+                    } else {
+                        next.autostart = self.s.settings.autostart;
+                        next.was_running = self.s.settings.was_running;
+                        let disabling = self.s.settings.adaptive && !next.adaptive;
+                        if let Err(e) = self.change(next, epoch, true) {
+                            // change() commits the new settings before clearing
+                            // disabled adaptive data. Do not leave stale forms.
+                            if disabling && !self.s.settings.adaptive {
+                                cleanup_failed = true;
+                            } else {
+                                return Err(e);
+                            }
+                        }
+                    }
+                    self.s.rules_save_id = self.s.rules_save_id.wrapping_add(1);
+                    self.s.restored_id = self.s.restored_id.wrapping_add(1);
+                    if cleanup_failed {
+                        self.fail("配置已恢复，旧自适应记录未能清除");
+                    } else {
+                        self.info("配置已恢复");
+                    }
+                }
+            }
             Action::Quit => return Ok(true),
         }
         Ok(false)
@@ -855,7 +960,7 @@ impl Worker {
         Ok(())
     }
     fn start_update(&mut self, manual: bool) {
-        if self.update.is_some() {
+        if self.update.is_some() || self.s.app_update == AppUpdate::Preparing {
             return;
         }
         self.s.update_feedback = None;
@@ -1026,14 +1131,7 @@ impl Worker {
             self.next_network = now + SECOND * 5;
             let net = platform::network_id();
             if resumed || net != self.network {
-                if let Err(e) = self.clear_learning() {
-                    self.fail(e.to_string());
-                }
-                self.network = net;
-                self.retries = 0;
-                self.next_probe = now;
-                self.clear_probes();
-                self.publish();
+                self.network_changed(now, net);
                 if self.session.is_none() {
                     return;
                 }
@@ -1101,6 +1199,10 @@ impl Worker {
     fn record_stats(&mut self, now: Instant, result: Result<Stats>) {
         match result {
             Ok(stats) => {
+                self.rows_changed |= !stats.2.is_empty()
+                    || self.s.recent.first().is_some_and(|r| r.active)
+                    || stats.0.total < self.s.traffic.up.total
+                    || stats.1.total < self.s.traffic.down.total;
                 self.observe_traffic(stats);
                 // Sample more often than we repaint, to catch short connections.
                 let interval = if self.flags.hidden.load(Ordering::Acquire) {
@@ -1112,10 +1214,14 @@ impl Worker {
                 if elapsed < interval {
                     return;
                 }
+                let previous = self.s.traffic;
                 self.tracker.report(&mut self.s.traffic, elapsed);
                 self.last_sample = now;
+                let changed = std::mem::take(&mut self.rows_changed);
                 if self.s.message == "暂时无法读取核心统计" {
                     self.info("");
+                } else if !changed && self.s.traffic == previous && self.s.assessments.is_empty() {
+                    return;
                 }
             }
             Err(_) => {

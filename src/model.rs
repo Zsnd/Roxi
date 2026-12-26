@@ -151,8 +151,28 @@ pub enum UpdateIssue {
     Load,
 }
 
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub enum AppUpdate {
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Available(String),
+    Preparing,
+    Failed,
+}
+
+impl AppUpdate {
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Preparing)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    pub app_update: AppUpdate,
+    pub last_error: Option<crate::maintenance::Issue>,
+    pub last_repair: Option<bool>,
     pub repair_only: bool,
     pub settings: Settings,
     pub connected: bool,
@@ -168,6 +188,7 @@ pub struct Snapshot {
     pub rules_version: String,
     pub active_rules: Option<String>,
     pub rules_save_id: u64,
+    pub restored_id: u64,
     pub traffic: crate::traffic::Traffic,
     pub cumulative: crate::traffic::Traffic,
     pub monthly: crate::traffic::Monthly,
@@ -220,6 +241,8 @@ pub enum Action {
     MeasureLatency,
     Clear,
     Update,
+    UpdateApp,
+    Restore(Box<Settings>),
     Repair,
     Elevate,
     Quit,

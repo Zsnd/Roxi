@@ -452,11 +452,12 @@ func handleUDPConn(packet C.PacketAdapter) {
 	}
 
 	key := packet.Key()
-	if metadata.Type == C.TUN {
-		// TUN identifies the sender by source IP:port only. A single socket
-		// can contact multiple destinations with different rules. Preserve
-		// the original tuple (including FakeIP) for NAT and reply routing.
-		key = "tun\x00" + key + "\x00" + metadata.RemoteAddress()
+	if metadata.Type == C.TUN || metadata.Type == C.SOCKS5 {
+		// Both listeners identify the sender by source IP:port only. One
+		// socket can contact multiple destinations with different rules.
+		// Preserve the original target (including domains and FakeIP) for
+		// independent exit selection, NAT replies and per-exit counters.
+		key = metadata.Type.String() + "\x00" + key + "\x00" + metadata.RemoteAddress()
 	}
 	sender, loaded := natTable.GetOrCreate(key, func() C.PacketSender {
 		sender := newPacketSender()

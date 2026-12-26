@@ -12,6 +12,18 @@ pub(super) enum Period {
 
 impl UiState {
     pub(super) fn home(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
+        if state.repair_only && !state.recovery {
+            if ui
+                .button("恢复配置")
+                .primary()
+                .icon(Icon::Wrench)
+                .disabled(state.busy)
+                .clicked()
+            {
+                self.navigate(Page::Network);
+            }
+            return;
+        }
         let settings = &state.settings;
         let configured = settings.server.is_some();
         let t = ui.theme();
@@ -278,7 +290,11 @@ impl UiState {
                         .ghost()
                         .small()
                         .disabled(
-                            state.busy || state.updating || state.repair_only || feedback.is_some(),
+                            state.busy
+                                || state.updating
+                                || state.repair_only
+                                || state.app_update == AppUpdate::Preparing
+                                || feedback.is_some(),
                         )
                         .clicked()
                     {

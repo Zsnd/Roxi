@@ -75,7 +75,7 @@ impl Split {
 
 pub type Stats = (Split, Split, Vec<Connection>);
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Traffic {
     pub up: Split,
     pub down: Split,
@@ -145,6 +145,15 @@ impl Tracker {
         };
         self.up = up;
         self.down = down;
+        // Active rows form a prefix. Closing the last ones needs neither a
+        // new rows vector nor a hash table for the historical entries.
+        if items.is_empty() {
+            recent.truncate(RECENT_LIMIT);
+            for row in recent.iter_mut().take_while(|row| row.active) {
+                row.active = false;
+            }
+            return delta;
+        }
         let mut current = HashSet::with_capacity(items.len());
         let mut rows = Vec::with_capacity(items.len() + RECENT_LIMIT);
         for mut item in items {

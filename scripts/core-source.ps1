@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 # Shared by the build, offline preparation and final staging checks.
-$RoxiCoreVersion = 'v1.19.36-roxi.1'
-$RoxiCoreHash = '1a802964564bfe1efb5f49f346e96c2855a26d8380d8d965ebc76666fb06117e'
+$RoxiCoreVersion = 'v1.19.36-roxi.2'
+$RoxiCoreHash = 'd577fab5e30a0daec56e2c4545145843d4e32afd8b2c45b9460933d54c83fa23'
 
 function Get-RoxiCoreOverlay([string] $Directory) {
     $base = (Get-Item -LiteralPath $Directory -ErrorAction Stop).FullName

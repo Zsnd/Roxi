@@ -145,3 +145,33 @@ func TestConcurrentExitTotals(t *testing.T) {
 		}
 	}
 }
+
+func TestRoxiConnectionSnapshotsDuringMemoryRefresh(t *testing.T) {
+	// Use deterministic RSS publications, independent of process permissions.
+	m := new(Manager)
+	const first, last = uint64(1)<<32 - 5000, uint64(1)<<32 + 5000
+	m.memory.Store(first)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for rss := first + 1; rss <= last; rss++ {
+			m.memory.Store(rss)
+		}
+	}()
+	for previous := first; ; {
+		rss := m.Snapshot().Memory
+		if rss < previous || rss > last {
+			t.Fatalf("inconsistent memory snapshot: %d after %d", rss, previous)
+		}
+		select {
+		case <-done:
+			if m.Snapshot().Memory != last {
+				t.Fatal("snapshot missed final memory refresh")
+			}
+			return
+		default:
+			previous = rss
+			runtime.Gosched()
+		}
+	}
+}

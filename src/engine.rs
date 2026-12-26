@@ -29,7 +29,7 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const EXE_HASH: &str = "1a802964564bfe1efb5f49f346e96c2855a26d8380d8d965ebc76666fb06117e";
+const EXE_HASH: &str = "d577fab5e30a0daec56e2c4545145843d4e32afd8b2c45b9460933d54c83fa23";
 const DLL_HASH: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 // Same target as v2rayN's default real connection test. Never use a URL
 // taken from an imported profile or an earlier version's settings.
@@ -53,8 +53,8 @@ fn runtime() -> PathBuf {
     local
 }
 
-fn verify(path: &Path, hash: &str) -> Result<()> {
-    let mut file = File::open(path).context("找不到运行文件，请运行 scripts/prepare-core.ps1")?;
+fn verify(path: &Path, hash: &str) -> Result<File> {
+    let mut file = crate::update::pin(path, false).context("无法锁定运行文件，请检查安装目录")?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0_u8; 128 * 1024];
     loop {
@@ -68,22 +68,46 @@ fn verify(path: &Path, hash: &str) -> Result<()> {
         format!("{:x}", hasher.finalize()) == hash,
         "运行文件校验失败，请重新准备 Roxi 运行包"
     );
-    Ok(())
+    Ok(file)
 }
 
-fn verified_exe(tun: bool) -> Result<PathBuf> {
-    let base = runtime();
+// Keep the exact verified files readable, but deny writes and replacement
+// through launch, lazy Wintun loading, hot reloads and rule conversion.
+struct VerifiedRuntime {
+    exe: PathBuf,
+    _application: File,
+    _directory: File,
+    _image: File,
+    _wintun: Option<File>,
+}
+
+fn verified_exe(tun: bool) -> Result<VerifiedRuntime> {
+    verified_exe_in(&runtime(), tun)
+}
+
+fn verified_exe_in(base: &Path, tun: bool) -> Result<VerifiedRuntime> {
+    let application = crate::update::pin(base.parent().context("找不到应用目录")?, true)?;
+    let directory = crate::update::pin(base, true)?;
     let exe = base.join("mihomo.exe");
-    verify(&exe, EXE_HASH).context("Roxi 专用 Mihomo 核心缺失或已损坏")?;
+    let image = verify(&exe, EXE_HASH).context("Roxi 专用 Mihomo 核心缺失或已损坏")?;
     let dll = base.join("wintun.dll");
-    if tun || dll.exists() {
-        verify(&dll, DLL_HASH).context("Wintun 缺失或已损坏")?;
-    }
-    Ok(exe)
+    let wintun = if tun || crate::update::exists(&dll, false)? {
+        Some(verify(&dll, DLL_HASH).context("Wintun 缺失或已损坏")?)
+    } else {
+        None
+    };
+    Ok(VerifiedRuntime {
+        exe,
+        _application: application,
+        _directory: directory,
+        _image: image,
+        _wintun: wintun,
+    })
 }
 
 pub struct Core {
     process: Managed,
+    runtime: VerifiedRuntime,
     dir: PathBuf,
     work: TempDir,
     port: u16,
@@ -123,7 +147,7 @@ impl Core {
     ) -> Result<Self> {
         ensure!(!cancel(), "已取消连接");
         let tun = settings.capture == Capture::Tun;
-        let exe = verified_exe(tun)?;
+        let runtime = verified_exe(tun)?;
         fs::create_dir_all(dir)?;
         let work = tempfile::Builder::new()
             .prefix("session-")
@@ -141,7 +165,8 @@ impl Core {
             .connect_timeout(Duration::from_secs(1))
             .timeout(Duration::from_secs(3))
             .build()?;
-        Managed::launch_checked(&exe, work.path(), &config, true, cancel)?.wait_checked(cancel)?;
+        Managed::launch_checked(&runtime.exe, work.path(), &config, true, cancel)?
+            .wait_checked(cancel)?;
         drop((mixed, controller));
         // v1.19.36 constructs Hysteria 2's TLS verifier while parsing, before
         // ApplyConfig installs custom CAs. Prime the trust store first. This
@@ -152,9 +177,11 @@ impl Core {
             "log-level":"silent", "tls":config.get("tls").cloned().unwrap_or_else(||json!({})),
             "rules":["MATCH,REJECT"]
         });
-        let process = Managed::launch_checked(&exe, work.path(), &bootstrap, false, cancel)?;
+        let process =
+            Managed::launch_checked(&runtime.exe, work.path(), &bootstrap, false, cancel)?;
         let mut core = Self {
             process,
+            runtime,
             dir: dir.to_owned(),
             work,
             port,
@@ -191,7 +218,7 @@ impl Core {
             ensure!(self.alive(), "Mihomo 启动失败，请检查本地端口与配置");
             if self.process.owns_ports(self.port, self.ctl)? {
                 let version = self.get("/version").context("核心身份验证失败")?;
-                ensure!(version["version"] == "v1.19.36-roxi.1", "核心版本不匹配");
+                ensure!(version["version"] == "v1.19.36-roxi.2", "核心版本不匹配");
                 return Ok(());
             }
             sleep(Duration::from_millis(75));
@@ -456,8 +483,7 @@ impl Core {
             self.active_rules = version;
             return Ok(());
         }
-        let exe = verified_exe(self.tun)?;
-        Managed::launch(&exe, self.work.path(), &cfg, true)?.expect_success()?;
+        Managed::launch(&self.runtime.exe, self.work.path(), &cfg, true)?.expect_success()?;
         ensure!(
             self.process.owns_ports(self.port, self.ctl)?,
             "控制端口已失效"

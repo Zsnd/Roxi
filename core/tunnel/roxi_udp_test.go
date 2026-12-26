@@ -13,7 +13,7 @@ import (
 	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
-// Emulate the TUN listener and outbound sockets only. Packets still traverse
+// Emulate the UDP listeners and outbound sockets only. Packets still traverse
 // the core's actual rule matcher, NAT table, counters and write-back proxy.
 type tunDatagram struct {
 	src, dst netip.AddrPort
@@ -71,6 +71,14 @@ func (p tunTestProxy) ListenPacketContext(context.Context, *C.Metadata) (C.Packe
 }
 
 func TestRoxiTunUDPReusesOnlySameDestination(t *testing.T) {
+	testRoxiDatagramRoutes(t, C.TUN)
+}
+
+func TestRoxiSocks5UDPReusesOnlySameDestination(t *testing.T) {
+	testRoxiDatagramRoutes(t, C.SOCKS5)
+}
+
+func testRoxiDatagramRoutes(t *testing.T, inbound C.Type) {
 	flowSetup(t, "observe")
 	was := Status()
 	OnRunning()
@@ -99,7 +107,7 @@ func TestRoxiTunUDPReusesOnlySameDestination(t *testing.T) {
 		send := func(target, want string) udpSend {
 			t.Helper()
 			dst := netip.MustParseAddrPort(target)
-			m := &C.Metadata{Type: C.TUN, NetWork: C.UDP, SrcIP: src.Addr(), SrcPort: src.Port(), DstIP: dst.Addr(), DstPort: dst.Port()}
+			m := &C.Metadata{Type: inbound, NetWork: C.UDP, SrcIP: src.Addr(), SrcPort: src.Port(), DstIP: dst.Addr(), DstPort: dst.Port()}
 			done := make(chan struct{})
 			Tunnel.HandleUDPPacket(tunDatagram{src, dst, replies, done}, m)
 			// Accounting runs after WriteTo and before packet.Drop.

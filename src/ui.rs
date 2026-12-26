@@ -65,6 +65,8 @@ enum Page {
 
 #[derive(Default)]
 pub struct UiState {
+    diagnostics: Option<String>,
+    restored_id: u64,
     page: Page,
     adaptive_back: Page,
     editor: Option<settings::ServerForm>,
@@ -84,6 +86,16 @@ pub struct UiState {
 
 impl UiState {
     pub fn draw(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
+        if self.restored_id != state.restored_id {
+            self.restored_id = state.restored_id;
+            self.editor = None;
+            self.preview = None;
+            self.draft = None;
+            self.pending_rule_save = None;
+            self.diagnostics = None;
+            self.quick_change = None;
+            self.notice = None;
+        }
         let mut dispatch = None;
         let mut submit = |action| {
             if dispatch.is_none() {
@@ -102,7 +114,7 @@ impl UiState {
             } else {
                 0
             };
-            ui.key((page, epoch), |ui| {
+            ui.key((page, epoch, self.restored_id), |ui| {
                 let content = match page {
                     Page::Connections => Self::connection_list,
                     Page::Adaptive => Self::assessments,
@@ -137,6 +149,7 @@ impl UiState {
     }
 
     fn navigate(&mut self, page: Page) {
+        self.diagnostics = None;
         if page == Page::Adaptive {
             self.adaptive_back = self.page;
         }
@@ -386,7 +399,14 @@ impl UiState {
         }
         if let Some(prompt) = self.prompt.as_ref() {
             if ui
-                .alert_dialog("permission", "确认网络操作")
+                .alert_dialog(
+                    "permission",
+                    if prompt.accept == "恢复配置" {
+                        "恢复配置"
+                    } else {
+                        "确认网络操作"
+                    },
+                )
                 .description(&prompt.note)
                 .cancel("取消")
                 .confirm(prompt.accept)
