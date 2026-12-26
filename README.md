@@ -4,40 +4,65 @@
 
 <h1 align="center">Roxi</h1>
 
-<p align="center">Windows 和 Android 上的规则分流客户端</p>
+<p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
-<p align="center"><a href="https://github.com/Zsnd/Roxi/releases/latest">下载最新版本</a></p>
+<p align="center">
+  <strong>v1.0.0</strong> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.0/Roxi-1.0.0-windows-x64-setup.exe">Windows 安装版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.0/Roxi-1.0.0-windows-x64.zip">Windows 便携版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.0/Roxi-1.0.0-android-arm64.apk">Android APK</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/latest">最新版本与校验文件</a>
+</p>
 
-Roxi 可以把不同应用和网站的连接送往直连或代理出口。两端都支持手填服务器、粘贴链接或导入客户端 YAML。当前支持一个 **Hysteria 2（HY2）** 节点，暂不支持其他远程代理协议或订阅。
+**快速开始**　在首页导入一个 Hysteria 2（HY2）节点，保留「按规则」，点「保存并启动」。Windows 默认使用系统代理，Android 首次连接需确认系统 VPN 授权。
 
-## 选择安装包
+## 功能清单
 
-| 平台 | 下载文件 | 接管方式 |
+| 两端通用 | 支持内容 |
+| --- | --- |
+| 节点配置 | 手动填写、粘贴 `hy2://` 或 `hysteria2://` 链接、导入客户端 YAML |
+| 分流模式 | 按规则、全局代理、全部直连 |
+| 手动规则 | 精确域名、通配符、域名后缀、单个 IP、CIDR 网段、应用 |
+| 远程规则 | 内置七份 [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 规则，每日检查或手动更新，校验失败保留旧版 |
+| 自适应分流（实验） | 自动评估未命中的 TCP 连接，记住直连选择，持续低速时复核 |
+| 延迟检测 | 节点 Ping 测到服务器的往返时间，出口请求测经 HY2 访问测试网站的耗时 |
+| 连接查询 | 按目标、应用、命中规则、出口和 TCP/UDP 筛选，查看每条连接的上下行流量 |
+| 流量统计 | 分开统计代理和直连，查看本次、本月和累计用量 |
+
+| 平台差异 | Windows 11 x64 | Android 10 及以上 ARM64 |
 | --- | --- | --- |
-| Windows 11 x64 | `-windows-x64-setup.exe` 安装版，或 `-windows-x64.zip` 便携版 | 默认系统代理。TUN 为实验选项，需要管理员权限 |
-| Android 10 及以上 ARM64 | `-android-arm64.apk` | 系统 VPN，首次连接由用户授权 |
+| 流量接管 | 系统代理，或需管理员权限的 TUN（实验） | 系统 VPN，前台服务保持连接 |
+| 按应用分流 | 程序路径或进程名 | 应用包名 |
+| 自适应评估 | 仅在确认非计量的网络上评估 | 包括蜂窝网络，重新联网后复核 |
+| 连接详情 | 可筛选活跃连接、复制路径、修改域名出口 | 可查看应用包名和连接状态 |
+| 启动与退出 | 关闭到托盘，可随用户登录启动，记住上次启停状态 | 手动启停，手机重启后需重新连接 |
+| 数据保护 | Windows DPAPI，支持同机同账户配置备份和恢复 | Android Keystore，数据保存在应用私有目录 |
+| 软件更新 | 应用内检查正式版、更新并重启 | 下载同签名的新 APK 覆盖安装 |
 
-Windows 便携版需要完整解压，保留 `Roxi.exe` 旁的 `runtime`。Android 1.0.0 起使用正式签名，无法直接覆盖旧开发签名版。卸载会清除本机数据。
+当前仅支持**单个 HY2 节点**，暂不支持订阅、多节点切换或其他远程代理协议。
 
-## 日常使用
+## 哪些连接会走代理？
 
-- 在首页导入节点，选择「按规则」并启动。也可以切换到「全局代理」或「全部直连」。
-- 优先保护本机和内网，再匹配手动规则和七份自动更新的远程规则。可按域名、通配符、IP 网段和应用设置出口。
-- 只有未命中的合格 TCP 连接才参与自适应分流。分别比较网页等待和下载速度，在后续新连接上复核。已有下载保持原出口。
-- 按实际出口统计本次、本月和累计流量。连接列表支持按应用、目标、协议和出口筛选。
+**接管**决定哪些连接进入 Roxi。Windows 系统代理只覆盖遵循该设置的应用。需要接管其他程序或 UDP 时可选实验性的 TUN。「全部直连」仍会接管流量，点「停止」才会解除接管。
 
-系统代理只覆盖遵循系统设置的应用。直连试用会让目标看到本机公网 IP。必须经代理访问的目标请明确添加代理规则。当前没有系统级断网保护。
+**按规则**依次检查本机与内网保护、手动规则、远程规则。都未命中时默认走 HY2，只有符合条件的 TCP 连接才会自动评估直连。Roxi 分别比较网页等待时间和下载速度，后续新连接可以换路，正在进行的下载保持原出口。
 
-## 仓库结构
+直连试用会让目标看到你的公网 IP。必须走代理的目标请添加手动代理规则。Roxi 没有系统级断网保护。
+
+## 安装注意事项
+
+- **Windows**　便携版需完整解压并保留 `runtime`。安装包未使用 Authenticode 签名，请对照发布页的 SHA-256 校验文件。
+- **Android**　1.0.0 使用正式签名，无法覆盖旧开发签名版。卸载会清除本机数据，请先保存原始节点配置和手动规则。
+
+## 源码目录
 
 | 目录 | 内容 |
 | --- | --- |
-| [src/](src/) | Windows 桌面界面、会话、系统代理、TUN 和安装更新 |
-| [android/](android/) | Android 应用、VPN 前台服务、Kotlin 界面及 JNI 适配 |
-| [crates/roxi-routing/](crates/roxi-routing/) | 双端共用的 Rust 地址检查、分流决策和直连记忆 |
-| [core/](core/) | 双端共用的 Mihomo 修改、出口计量与 Go 回归测试 |
-| [scripts/](scripts/) | 原生库构建、打包和验收脚本 |
-| [assets/](assets/) · [tests/fixtures/](tests/fixtures/) | 图标与不含个人节点的测试样本 |
-| [docs/](docs/) | 操作说明、验收范围和开发资料 |
+| [src/](src/) | Windows 桌面界面、系统代理、TUN、安装与更新 |
+| [android/](android/) | Android 界面、VPN 服务和 JNI 适配 |
+| [crates/roxi-routing/](crates/roxi-routing/) | 两端共用的 Rust 分流决策和直连记忆 |
+| [core/](core/) | [Mihomo](https://github.com/MetaCubeX/mihomo) 内核修改、出口计量与 Go 回归测试 |
+| [scripts/](scripts/) | 构建、打包和验收脚本 |
+| [docs/](docs/) | Windows 使用说明、开发资料和验收范围 |
 
-网络转发基于 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)，远程规则来自 [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)，Windows TUN 使用 [Wintun](https://www.wintun.net/)。各上游组件按其原许可分发。
+Windows TUN 使用 [Wintun](https://www.wintun.net/)。各上游组件按原许可分发。
