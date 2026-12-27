@@ -7,10 +7,10 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>v1.0.4</strong> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.4/Roxi-1.0.4-windows-x64-setup.exe">Windows 安装版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.4/Roxi-1.0.4-windows-x64.zip">Windows 便携版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.4/Roxi-1.0.4-android-arm64.apk">Android APK</a> ·
+  <strong>v1.0.5</strong> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-windows-x64-setup.exe">Windows 安装版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-windows-x64.zip">Windows 便携版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-android-arm64.apk">Android APK</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/latest">最新版本与校验文件</a>
 </p>
 
@@ -38,7 +38,7 @@
 | 连接详情 | 可筛选活跃连接、复制路径、修改域名出口 | 可查看应用包名和连接状态 |
 | 启动与退出 | 关闭到托盘，可随用户登录启动，记住上次启停状态 | 手动启停，手机重启后需重新连接 |
 | 数据保护 | Windows DPAPI，支持同机同账户配置备份和恢复 | Android Keystore，数据保存在应用私有目录 |
-| 软件更新 | 应用内检查正式版、更新并重启 | 下载同签名的新 APK 覆盖安装 |
+| 软件更新 | 后台检查正式版，首页提示并支持一键更新重启 | 下载同签名的新 APK 覆盖安装 |
 
 当前仅支持**单个 HY2 节点**，暂不支持订阅、多节点切换或其他远程代理协议。
 
