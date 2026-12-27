@@ -11,6 +11,52 @@ pub(super) enum Period {
 }
 
 impl UiState {
+    fn update_notice(ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
+        if state.repair_only || state.recovery {
+            return;
+        }
+        let t = ui.theme();
+        let version = match &state.app_update {
+            AppUpdate::Available(version) => Some(version),
+            AppUpdate::Preparing => None,
+            _ => return,
+        };
+        ui.row()
+            .w_fill()
+            .px(14)
+            .h(46)
+            .gap(8)
+            .items_center()
+            .rounded(12)
+            .bg(t.secondary)
+            .children(|ui| {
+                let Some(version) = version else {
+                    ui.spinner();
+                    ui.text("正在更新 Roxi，完成后自动重启")
+                        .text_color(t.secondary_foreground);
+                    return;
+                };
+                ui.icon(Icon::Download)
+                    .size(18)
+                    .text_color(t.secondary_foreground);
+                ui.text(format!("发现新版 Roxi v{version}"))
+                    .font_semibold()
+                    .text_color(t.secondary_foreground);
+                ui.spacer();
+                if state.admin {
+                    ui.text("请以普通权限重开后更新").text_sm();
+                } else if ui
+                    .button("更新并重启")
+                    .primary()
+                    .small()
+                    .disabled(state.busy || state.updating)
+                    .clicked()
+                {
+                    send(Action::UpdateApp(version.clone()));
+                }
+            });
+    }
+
     pub(super) fn home(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
         if state.repair_only && !state.recovery {
             if ui
@@ -24,6 +70,7 @@ impl UiState {
             }
             return;
         }
+        Self::update_notice(ui, state, send);
         let settings = &state.settings;
         let configured = settings.server.is_some();
         let t = ui.theme();

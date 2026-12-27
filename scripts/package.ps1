@@ -44,7 +44,9 @@ try {
     Copy-Item -LiteralPath $artifact.FullName -Destination $exe -Force
     Copy-Item -LiteralPath 'docs\USAGE.md' -Destination "$dir\USAGE.md" -Force
     if (!$SkipSmoke) {
-        $p = Start-Process -FilePath $exe -WorkingDirectory $dir -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
+        # Only packaging exercises visible tray transitions. Installers and
+        # updaters use the silent --self-test path, including older versions.
+        $p = Start-Process -FilePath $exe -WorkingDirectory $dir -ArgumentList '--self-test','--test-tray' -WindowStyle Hidden -PassThru
         if (!$p.WaitForExit(25000)) {
             $p.Kill()
             throw 'Application self-test timed out.'

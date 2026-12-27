@@ -341,6 +341,32 @@ fn refresh_startup(pending: &mut bool, state: &mut Snapshot, refresh: impl FnOnc
     }
 }
 
+// Both old and new updaters run --self-test before and after replacing files.
+// Render a real frame without starting a desktop event loop or a second tray.
+fn check_offscreen(state: Snapshot) -> Result<()> {
+    struct Preview {
+        state: Snapshot,
+        view: ui::UiState,
+    }
+    impl App for Preview {
+        fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+            self.view.draw(ui, &self.state, &mut |_| {});
+        }
+    }
+    let mut preview = Preview {
+        state,
+        view: ui::UiState::default(),
+    };
+    let mut context = cpui::Context::new(ui::themes().0);
+    context.set_locale(cpui::Locale::zh_cn());
+    let mut target = cpui::Offscreen::new(640., 640., 1.)?;
+    ensure!(
+        context.frame(&mut target, &mut preview).drawn,
+        "首页绘制失败"
+    );
+    Ok(())
+}
+
 fn run(smoke: bool) -> Result<()> {
     if update::handle_helper()? || installer::dispatch()? {
         return Ok(());
@@ -401,6 +427,10 @@ fn run(smoke: bool) -> Result<()> {
         let _ = core.stats()?;
         core.stop();
         ensure!(!core.alive(), "核心仍在运行");
+        // The release build separately exercises native close/minimize/restore.
+        if !args.iter().any(|arg| arg == "--test-tray") {
+            return check_offscreen(state);
+        }
     }
     let (light, dark) = ui::themes();
     let options = cpui::Options::new("Roxi")
@@ -505,6 +535,7 @@ fn ordinary_resume_accepts_only_known_launch_modes() {
     assert_eq!(ordinary_resume(&["--startup".into()]), Some(true));
     for arg in [
         "--self-test",
+        "--test-tray",
         "--unknown",
         "--elevated",
         "--elevated-startup",
