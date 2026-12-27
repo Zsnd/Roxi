@@ -169,6 +169,7 @@ impl App for Desktop {
             self.hide = false;
         }
         let service = self.worker.as_ref().unwrap();
+        let mut interruption = None;
         for event in service.events.try_iter() {
             match event {
                 Event::State(mut s) => {
@@ -181,6 +182,7 @@ impl App for Desktop {
                     s.cancelling = self.state.cancelling && s.connecting;
                     self.state = *s;
                 }
+                Event::Interrupted(cause) => interruption = Some(cause),
                 Event::Show => {
                     self.quitting = false;
                     show = true;
@@ -213,6 +215,18 @@ impl App for Desktop {
         }
         if let Some(tray) = &mut self.tray {
             tray.refresh(&self.state);
+        }
+        if let Some(cause) = interruption
+            && !self.quitting
+            && !self.state.connected
+            && !self.state.connecting
+            && !self
+                .tray
+                .as_ref()
+                .is_some_and(|tray| tray.warn(cause, self.state.recovery))
+        {
+            // If Explorer lost the tray icon, keep the reason visible.
+            show = true;
         }
         if let Some(stage) = &self.smoke {
             match stage.load(Ordering::Relaxed) {

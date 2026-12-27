@@ -70,9 +70,9 @@ function Initialize-AndroidAssets {
     @"
 Roxi Android $version, arm64-v8a.
 https://github.com/Zsnd/Roxi/tree/v$version
-Mihomo v1.19.36-roxi.3, modified for Android on 2026-12-27.
-Changes include VpnService integration, per-exit accounting, adaptive routing
-and an immediate failure for direct TCP connections to unreachable IPv6 literals.
+Mihomo v1.19.36-roxi.4, modified for Android on 2026-12-27.
+Changes include VpnService integration, per-exit accounting, adaptive routing,
+uplink-aware DIRECT address selection and fast failure for unreachable IPv6.
 Build from the matching Roxi source tree using scripts/build-android-core.ps1,
 the core/ and android/native/go/ overlays, and android/BUILD.md.
 https://github.com/MetaCubeX/mihomo/tree/v1.19.36

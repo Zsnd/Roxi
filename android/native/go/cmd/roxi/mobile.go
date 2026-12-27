@@ -121,13 +121,25 @@ func packageFor(m *C.Metadata) (string, error) {
 // imported server cannot add a listener, a controller, or remote providers.
 var errController = errors.New("invalid controller")
 
-func parameters(payload string, fd int) (*config.RawConfig, error) {
+type sessionParameters struct {
+	*config.RawConfig
+	directIPv4Only bool
+}
+
+func parameters(payload string, fd int) (*sessionParameters, error) {
 	// Android JSONObject escapes slashes, including the ones in CIDRs, URLs,
 	// paths and PEMs. A RawMessage would keep those JSON-only escapes intact
 	// and cause the downstream YAML reader to reject an otherwise valid profile.
 	var src map[string]any
 	if err := json.Unmarshal([]byte(payload), &src); err != nil {
 		return nil, err
+	}
+	var directIPv4Only bool
+	if value, present := src["roxi-direct-ipv4-only"]; present {
+		var ok bool
+		if directIPv4Only, ok = value.(bool); !ok {
+			return nil, errors.New("invalid direct IPv4 option")
+		}
 	}
 	fields := map[string]any{}
 	for _, key := range []string{
@@ -166,7 +178,7 @@ func parameters(payload string, fd int) (*config.RawConfig, error) {
 	if fd >= 0 {
 		raw.Tun.FileDescriptor = fd
 	}
-	return raw, nil
+	return &sessionParameters{RawConfig: raw, directIPv4Only: directIPv4Only}, nil
 }
 
 var errCertificate = errors.New("invalid custom certificate")
@@ -185,7 +197,7 @@ func (d mobileDirect) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, e
 	return conn, err
 }
 
-func parseSession(raw *config.RawConfig) (*config.Config, error) {
+func parseSession(raw *sessionParameters) (*config.Config, error) {
 	// HY2 captures a pointer to the CA pool during ParseRawConfig. Waiting
 	// until ApplyConfig would trust the private CA only for unrelated HTTP
 	// and DNS clients. Scope it to the adapter construction instead.
@@ -199,7 +211,7 @@ func parseSession(raw *config.RawConfig) (*config.Config, error) {
 		}
 		raw.TLS.CustomTrustCert = nil
 	}
-	cfg, err := config.ParseRawConfig(raw)
+	cfg, err := config.ParseRawConfig(raw.RawConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +304,7 @@ func start(payload, home string, fd int, app callbacks) (code int) {
 	}
 	cfg.DNS.FakeIPPool, cfg.DNS.FakeIPPool6 = next[0], next[1]
 	service.pools = next
+	tunnel.SetRoxiDirectIPv4Only(raw.directIPv4Only)
 	executor.ApplyConfig(cfg, true)
 	if fd >= 0 && !listener.GetTunConf().Enable {
 		return 4
@@ -358,6 +371,7 @@ func stopLocked() {
 	}
 	listener.ReCreateTun(LC.Tun{}, tunnel.Tunnel)
 	closeFlows()
+	tunnel.SetRoxiDirectIPv4Only(false)
 	// Release the previous proxy credentials, providers and DNS state. A normal
 	// CLI process exits here, but Android may keep this process around for days.
 	if empty, err := config.Parse([]byte(`{"mode":"rule","log-level":"silent","profile":{"store-selected":false}}`)); err == nil {

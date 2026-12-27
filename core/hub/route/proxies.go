@@ -30,6 +30,7 @@ func proxyRouter() http.Handler {
 		r.Get("/", getProxy)
 		r.Get("/delay", getProxyDelay)
 		r.Post("/handshake", checkRoxiNode)
+		r.Put("/ip-stack", updateRoxiDirectStack)
 		r.Post("/route-test", checkRoxiTarget)
 		r.Put("/route-choices", updateRoxiChoices)
 		r.Get("/route-observations", getRoxiObservations)
@@ -37,6 +38,20 @@ func proxyRouter() http.Handler {
 		r.Delete("/", unfixedProxy)
 	})
 	return r
+}
+
+// Windows sends the current uplink preference via the authenticated local
+// controller. Android supplies it when starting the native session.
+func updateRoxiDirectStack(w http.ResponseWriter, r *http.Request) {
+	p := r.Context().Value(CtxKeyProxy).(C.Proxy)
+	values := r.URL.Query()["ipv4-only"]
+	if p.Name() != "DIRECT" || p.Type() != C.Direct || len(values) != 1 ||
+		(values[0] != "true" && values[0] != "false") {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	tunnel.SetRoxiDirectIPv4Only(values[0] == "true")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Roxi uses only the pinned Hysteria 2 adapter. In this version of

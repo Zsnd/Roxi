@@ -9,6 +9,28 @@ use std::{
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[test]
+fn direct_ipv4_only_retries_until_acknowledged_and_skips_redundant_updates() {
+    let mut stack = DirectIpStack::default();
+    let mut sent = Vec::new();
+    for (desired, response) in [
+        (true, None),
+        (true, Some(StatusCode::OK)),
+        (true, Some(StatusCode::NO_CONTENT)),
+        (true, None),
+        (false, None),
+        (true, Some(StatusCode::NO_CONTENT)),
+        (false, Some(StatusCode::NO_CONTENT)),
+        (false, None),
+    ] {
+        stack.sync(desired, || {
+            sent.push(desired);
+            response
+        });
+    }
+    assert_eq!(sent, [true, true, true, false, true, false]);
+}
+
+#[test]
 fn temporary_proxy_port_retries_when_only_udp_is_occupied() -> Result<()> {
     let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let addr = tcp.local_addr()?;
@@ -393,6 +415,23 @@ fn actual_controller_local_tcp_and_reload() -> Result<()> {
         .send()?
         .status();
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let status = core
+        .client
+        .put(format!(
+            "http://127.0.0.1:{}/proxies/DIRECT/ip-stack?ipv4-only=true",
+            core.ctl
+        ))
+        .send()?
+        .status();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        core.direct_stack.0.is_some(),
+        "bootstrap did not acknowledge stack"
+    );
+    for enabled in [true, false] {
+        core.sync_direct_stack(enabled);
+        assert_eq!(core.direct_stack.0, Some(enabled));
+    }
     let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let addr = target.local_addr()?;
     let proxy = (Ipv4Addr::LOCALHOST, core.port());
@@ -862,6 +901,7 @@ fn blocked_child_input_obeys_the_start_deadline() -> Result<()> {
         &exe,
         dir.path(),
         &json!({"payload":"X".repeat(128*1024)}),
+        false,
         false,
         &|| start.elapsed() >= Duration::from_millis(200),
     );

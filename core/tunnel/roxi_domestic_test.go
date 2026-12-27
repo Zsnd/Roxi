@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,11 +19,15 @@ import (
 type domesticResolver struct {
 	resolver.Resolver
 	answer func(context.Context) []netip.Addr
+	node   netip.Addr
 }
 
 func (r domesticResolver) Invalid() bool { return true }
 func (r domesticResolver) LookupIP(ctx context.Context, host string) ([]netip.Addr, error) {
 	if host == "node.domain.net" {
+		if r.node.IsValid() {
+			return []netip.Addr{r.node}, nil
+		}
 		return []netip.Addr{netip.MustParseAddr("8.8.8.7")}, nil
 	}
 	if host != "download.example.com" {
@@ -158,6 +163,48 @@ func TestRoxiDomesticUsesFirstMatchingCIDRForEachAddress(t *testing.T) {
 			domesticRelayRule(t, m, sent, tc.want, tc.kind, tc.payload)
 			if len(RoxiSnapshot().States) != 0 {
 				t.Error("fixed routing must not schedule a probe")
+			}
+		})
+	}
+}
+
+func TestRoxiDomesticIPv4Only(t *testing.T) {
+	defer SetRoxiDirectIPv4Only(RoxiDirectIPv4Only())
+	SetRoxiDirectIPv4Only(true)
+	v6 := netip.MustParseAddr("2606:4700:4700::1111")
+	v4 := netip.MustParseAddr("8.8.8.9")
+	for _, tc := range []struct {
+		name   string
+		ips    []netip.Addr
+		v6Rule string
+		node   netip.Addr
+		want   string
+	}{
+		{"IPv6 first", []netip.Addr{v6, v4, netip.MustParseAddr("8.8.8.8")}, "DIRECT", netip.Addr{}, "DIRECT"},
+		{"IPv6 only", []netip.Addr{v6}, "DIRECT", netip.Addr{}, "HY2"},
+		{"conflict", []netip.Addr{v4, v6}, "HY2", netip.Addr{}, "HY2"},
+		{"relay", []netip.Addr{v6, v4}, "DIRECT", v6, "HY2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cached := slices.Clone(tc.ips)
+			m, _, sent := domesticSetup(t, func(context.Context) []netip.Addr { return cached })
+			if tc.node.IsValid() {
+				resolver.ProxyServerHostResolver = domesticResolver{node: tc.node}
+			}
+			r, err := common.NewIPCIDR("2606:4700:4700::/48", tc.v6Rule, common.WithIPCIDRNoResolve(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rules = append([]C.Rule{r}, rules...)
+			domesticRelay(t, m, sent, tc.want)
+			if !slices.Equal(cached, tc.ips) {
+				t.Fatal("changed cached DNS answer order")
+			}
+			if tc.want == "DIRECT" && m.DstIP != v4 {
+				t.Errorf("selected %s, want first IPv4 %s", m.DstIP, v4)
+			}
+			if tc.want == "HY2" && m.DstIP.IsValid() {
+				t.Fatal("fallback lost the original domain")
 			}
 		})
 	}

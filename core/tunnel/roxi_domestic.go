@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/metacubex/mihomo/component/resolver"
@@ -18,7 +19,7 @@ var roxiDomesticSlots = make(chan struct{}, 8)
 // Check each public answer in rule order, including manual CIDRs before
 // cn-ip. Only a unanimous DIRECT decision can authorize a direct dial.
 // Return the original rule for conflicts so a probe cannot override them.
-func (f *roxiFlow) domesticRule(ips []netip.Addr) (C.Proxy, C.Rule) {
+func (f *roxiFlow) domesticRule(ips []netip.Addr, selected int) (C.Proxy, C.Rule) {
 	configMux.RLock()
 	defer configMux.RUnlock()
 	if len(ips) > 64 || !roxiEnabled() {
@@ -26,7 +27,7 @@ func (f *roxiFlow) domesticRule(ips []netip.Addr) (C.Proxy, C.Rule) {
 	}
 	var matched C.Rule
 	unclassified := false
-	for _, ip := range ips {
+	for i, ip := range ips {
 		if !RoxiPublic(ip) {
 			return nil, f.Rule
 		}
@@ -47,9 +48,9 @@ func (f *roxiFlow) domesticRule(ips []netip.Addr) (C.Proxy, C.Rule) {
 				if exit != "DIRECT" {
 					return nil, f.Rule
 				}
-				// dialDomestic connects to ips[0]. Report that address's
-				// rule even if another address matches a different one.
-				if matched == nil {
+				// Preserve any hit for conflict detection, but attribute a
+				// successful dial to the selected address's rule.
+				if matched == nil || i == selected {
 					matched = r
 				}
 				covered = true
@@ -86,7 +87,16 @@ func (f *roxiFlow) dialDomestic(m *C.Metadata) (C.Conn, C.Rule) {
 	if err != nil || lookup.Err() != nil {
 		return nil, nil
 	}
-	direct, rule := f.domesticRule(ips)
+	// Select without filtering or reordering the resolver's answers.
+	// Every address still has to pass the rule and relay checks.
+	selected := 0
+	if RoxiDirectIPv4Only() {
+		selected = slices.IndexFunc(ips, func(ip netip.Addr) bool { return ip.Unmap().Is4() })
+		if selected < 0 {
+			return nil, f.Rule
+		}
+	}
+	direct, rule := f.domesticRule(ips, selected)
 	if direct == nil {
 		return nil, rule
 	}
@@ -106,7 +116,7 @@ func (f *roxiFlow) dialDomestic(m *C.Metadata) (C.Conn, C.Rule) {
 		}
 	}
 	target := m.Clone()
-	target.Host, target.SniffHost, target.DstIP = "", "", ips[0].Unmap()
+	target.Host, target.SniffHost, target.DstIP = "", "", ips[selected].Unmap()
 	ctx, stop := context.WithTimeout(f.entry.ctx, time.Second)
 	defer stop()
 	conn, err := direct.DialContext(ctx, target)

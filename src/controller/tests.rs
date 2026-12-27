@@ -2,6 +2,55 @@ use super::*;
 use crate::traffic::Split;
 
 #[test]
+#[ignore = "Requires prepared runtime. Only a temporary loopback core, no real capture."]
+fn only_a_session_lost_during_background_checks_notifies() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (tx, rx) = mpsc::channel();
+    let mut worker = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    let local = Settings {
+        capture: Capture::System,
+        policy: Policy::Direct,
+        server: Some(parse_link("hy2://test@127.0.0.1").unwrap()),
+        ..Default::default()
+    };
+    worker.s.settings.capture = Capture::Tun;
+    for stop in ["manual", "ownership", "core"] {
+        let core = engine::Core::start(dir.path(), &local)?;
+        worker.session = Some(Session::detached_tun(core, dir.path()));
+        worker.publish();
+        worker.next_network = Instant::now();
+        match stop {
+            "manual" => {
+                worker.request(0, Action::Disconnect);
+            }
+            "core" => worker.session.as_mut().unwrap().core.stop(),
+            _ => {}
+        }
+        worker.tick(false);
+        worker.tick(false);
+        assert!(!worker.s.connected);
+        let mut alerts = rx.try_iter().filter_map(|ev| match ev {
+            Event::Interrupted(cause) => Some(cause),
+            _ => None,
+        });
+        assert!(matches!(
+            (stop, alerts.next()),
+            ("manual", None)
+                | ("ownership", Some(Interruption::Capture(Capture::Tun)))
+                | ("core", Some(Interruption::Core))
+        ));
+        assert!(alerts.next().is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn queued_edits_preserve_the_saved_proxy_port_and_reject_conflicts() -> Result<()> {
     let base = Settings::default();
     let current = Settings {

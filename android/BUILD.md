@@ -66,7 +66,7 @@ pwsh -NoProfile -File .\scripts\build-android-core.ps1
 
 ## 依赖、来源与许可
 
-- **网络内核**使用 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36)。构建脚本先应用 [core](../core/) 中的改动，再叠加 [android/native/go](native/go/) 的 VpnService、JNI 和本地控制接口，编译版本标记为 `v1.19.36-roxi.3`。使用 `with_gvisor,cmfa` 构建标签和上游 Go 模块锁定信息。许可见 [core/LICENSE](../core/LICENSE)。
+- **网络内核**使用 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36)。构建脚本先应用 [core](../core/) 中的改动，再叠加 [android/native/go](native/go/) 的 VpnService、JNI 和本地控制接口，编译版本标记为 `v1.19.36-roxi.4`。使用 `with_gvisor,cmfa` 构建标签和上游 Go 模块锁定信息。许可见 [core/LICENSE](../core/LICENSE)。
 - **内置规则**取自 [meta-rules-dat 固定快照](https://github.com/MetaCubeX/meta-rules-dat/tree/8b7549438a0fcd7d7c925b1d7fc0351402774eb6)，包含国内域名、微软国内、苹果国内、GFW、OpenAI、GitHub 和中国 IP。对应的[上游许可](https://github.com/MetaCubeX/meta-rules-dat/blob/1c2632157e3aa3e80c66d0ac74a9bc620a61e18d/LICENSE)和 Mihomo 许可都是 GPL v3 文本，SHA-256 一致。脚本校验文本后分别写入 APK 的 `assets/licenses/Mihomo-LICENSE.txt` 和 `Rules-LICENSE.txt`，并写入 `SOURCES.txt` 标明版本及来源。
 - **自适应分流**通过 [Rust JNI 库](native/rust/) 直接依赖 [roxi-routing](../crates/roxi-routing/)，由共享库完成地址校验、选路和记忆管理。依赖版本由 [Cargo.lock](native/rust/Cargo.lock) 锁定，可在 `android/native/rust` 运行 `cargo metadata --locked --format-version 1` 检查依赖的许可证字段。
 - **Android 应用**使用 AndroidX Activity、Compose、Material 3 和 SnakeYAML。JUnit 与 org.json 用于主机测试。直接依赖版本见 [app/build.gradle](app/build.gradle)，进入 `android` 后可运行 `.\gradlew.bat :app:dependencies --configuration releaseRuntimeClasspath` 查看运行时依赖树。

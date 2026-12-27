@@ -81,7 +81,7 @@ try {
         $env:CXX = Join-Path $llvm 'aarch64-linux-android29-clang++.cmd'
         if (!(Test-Path -LiteralPath $env:CC)) { throw "Android NDK $NdkVersion is required in $Sdk" }
         $entry = Join-Path $work 'libroxi.so'
-        $link = '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.3 -w -s -buildid= -extldflags=-Wl,-z,max-page-size=16384'
+        $link = '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.4 -w -s -buildid= -extldflags=-Wl,-z,max-page-size=16384'
         & $go build @options -buildmode=c-shared -ldflags $link -o $entry ./cmd/roxi
         if ($LASTEXITCODE -ne 0) { throw 'Android core build failed' }
         $elf = & "$llvm/llvm-readelf.exe" --wide --program-headers --file-header --dyn-syms $entry

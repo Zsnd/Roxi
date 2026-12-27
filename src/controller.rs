@@ -51,8 +51,16 @@ fn rule_check_due(
         _ => now,
     }
 }
+#[derive(Clone, Copy)]
+pub enum Interruption {
+    Core,
+    Capture(Capture),
+    Safety,
+}
+
 pub enum Event {
     State(Box<Snapshot>),
+    Interrupted(Interruption),
     Show,
     Exit,
 }
@@ -820,7 +828,13 @@ impl Worker {
         self.s.node_unhealthy = false;
         self.last_sample = now;
         self.next_stats = now;
-        self.network = platform::network_id();
+        // A trial core may have started on a different uplink. Reconcile
+        // the address family with the very snapshot used as our baseline.
+        let (network, ipv4_only) = platform::network_state();
+        self.network = network;
+        if let Some(session) = &mut self.session {
+            session.core.sync_direct_stack(ipv4_only);
+        }
         self.next_network = now + SECOND * 5;
         self.next_probe = now + SECOND * 90;
         self.retries = 0;
@@ -1064,6 +1078,16 @@ impl Worker {
     }
 
     fn tick(&mut self, allow_updates: bool) {
+        // User requests, including stop and quit, run outside this poll.
+        // Notify once, only if a background check actually ended a session.
+        let running = self.session.is_some();
+        let cause = self.poll(allow_updates);
+        if running && self.session.is_none() {
+            self.emit(Event::Interrupted(cause.unwrap_or(Interruption::Safety)));
+        }
+    }
+
+    fn poll(&mut self, allow_updates: bool) -> Option<Interruption> {
         if self.s.monthly.roll(crate::traffic::calendar_month()) {
             self.publish();
         }
@@ -1111,9 +1135,7 @@ impl Worker {
             self.s.exit_delay = exit_label(result);
             self.publish();
         }
-        let Some(session) = self.session.as_mut() else {
-            return;
-        };
+        let session = self.session.as_mut()?;
         if !session.core.alive() {
             let outcome = self
                 .disconnect()
@@ -1121,7 +1143,7 @@ impl Worker {
                 .map_or_else(|| "已撤销本次接管。".to_string(), |e| e.to_string());
             self.fail(format!("代理核心意外停止。{outcome}"));
             self.publish();
-            return;
+            return Some(Interruption::Core);
         }
         if resumed || now >= self.next_network {
             if let Err(e) = session.check_ownership() {
@@ -1131,15 +1153,14 @@ impl Worker {
                 };
                 self.fail(message);
                 self.publish();
-                return;
+                return Some(Interruption::Capture(self.s.settings.capture));
             }
             self.next_network = now + SECOND * 5;
-            let net = platform::network_id();
+            let (net, ipv4_only) = platform::network_state();
+            session.core.sync_direct_stack(ipv4_only);
             if resumed || net != self.network {
                 self.network_changed(now, net);
-                if self.session.is_none() {
-                    return;
-                }
+                self.session.as_ref()?;
             }
         }
         if self.probe.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -1163,6 +1184,7 @@ impl Worker {
             self.record_stats(Instant::now(), result);
         }
         self.tick_learning(now);
+        None
     }
 
     fn observe_traffic(&mut self, (up, down, items): Stats) {

@@ -3,6 +3,7 @@ import org.junit.Test
 import org.junit.Assert.*
 import org.json.JSONObject
 import java.io.File
+import java.net.InetAddress
 
 class PolicyTest {
     private val node=Node("Test","node.example",password="testing")
@@ -33,8 +34,44 @@ class PolicyTest {
             assertTrue(bad,runCatching {Policy.lines(Mode.RULE,listOf(Rule(bad,true)))}.isFailure)
         }
     }
+    @Test fun directIpv4RequiresAWorkingIpv4PathAndNoPublicIpv6Path() {
+        fun ip(s:String)=InetAddress.getByName(s)
+        val v4=ip("192.168.1.10")
+        val v6=ip("2001:db8::123")
+        val routes=listOf(ip("0.0.0.0"),ip("::"))
+        assertFalse(directIpv4Only(emptyList(),emptyList()))
+        assertFalse(directIpv4Only(routes,emptyList()))
+        assertFalse(directIpv4Only(listOf(ip("::")),listOf(v4)))
+        assertFalse(directIpv4Only(routes,listOf(ip("169.254.1.1"))))
+        assertFalse(directIpv4Only(routes,listOf(v6)))
+        assertFalse(directIpv4Only(routes,listOf(v4,v6)))
+        assertTrue(directIpv4Only(listOf(ip("0.0.0.0")),listOf(v4,v6)))
+        assertTrue(directIpv4Only(routes,listOf(v4,ip("fe80::1"),ip("fd00::1"),ip("fc00::1"))))
+    }
+    @Test fun restoringIpv6ClearsOnlyTheDirectHintOnReload() {
+        val dns=listOf("192.0.2.1","2001:db8::53")
+        val v4=Uplink(null,dns,"same prefix",directIpv4Only=true)
+        val restored=v4.copy(directIpv4Only=false)
+        assertNotEquals(v4,restored)
+        fun config(net:Uplink)=Policy.config(Profile(node),File("/tmp/a"),24123,"local-test-secret",net.dns,net.directIpv4Only)
+        val restricted=config(v4)
+        assertTrue(restricted.getBoolean("roxi-direct-ipv4-only"))
+        assertFalse(config(restored).getBoolean("roxi-direct-ipv4-only"))
+        assertTrue(restricted.getBoolean("ipv6"))
+        assertTrue(restricted.getJSONObject("dns").getBoolean("ipv6"))
+        assertTrue(restricted.getJSONObject("tun").getJSONArray("inet6-address").length()>0)
+        assertEquals("[2001:db8::53]:53",restricted.getJSONObject("dns")
+            .getJSONArray("proxy-server-nameserver").getString(1))
+    }
+    @Test fun multipleUnconfirmedPhysicalLinksKeepBothFamilies() {
+        assertFalse(confirmedUplink(2,10L,90L,null))
+        assertTrue(confirmedUplink(1,10L,90L,null))
+        assertTrue(confirmedUplink(2,10L,10L,null))
+        assertTrue(confirmedUplink(2,10L,90L,10L))
+    }
     @Test fun configNoLeaks() {
         val cfg=Policy.config(Profile(node),File("/tmp/a"),24123,"long-random-secret-test",listOf("192.0.2.1"))
+        assertFalse(cfg.getBoolean("roxi-direct-ipv4-only"))
         assertEquals("127.0.0.1:24123",cfg.getString("external-controller"))
         assertFalse(cfg.getJSONObject("tun").getBoolean("auto-route"))
         assertFalse(cfg.getJSONArray("proxies").getJSONObject(0).getBoolean("skip-cert-verify"))
