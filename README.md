@@ -7,10 +7,10 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>v1.0.1</strong> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.1/Roxi-1.0.1-windows-x64-setup.exe">Windows 安装版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.1/Roxi-1.0.1-windows-x64.zip">Windows 便携版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.1/Roxi-1.0.1-android-arm64.apk">Android APK</a> ·
+  <strong>v1.0.2</strong> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.2/Roxi-1.0.2-windows-x64-setup.exe">Windows 安装版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.2/Roxi-1.0.2-windows-x64.zip">Windows 便携版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.2/Roxi-1.0.2-android-arm64.apk">Android APK</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/latest">最新版本与校验文件</a>
 </p>
 
