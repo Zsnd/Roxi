@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn interrupted_session_sends_a_single_windows_warning() {
+    use crate::{controller::Interruption, model::Capture};
+    for (reason, keyword) in [
+        (Interruption::Capture(Capture::System), "系统代理"),
+        (Interruption::Capture(Capture::Tun), "TUN"),
+        (Interruption::Core, "核心"),
+        (Interruption::Safety, "安全"),
+    ] {
+        let mut calls = 0;
+        let sent = send_warning(std::ptr::null_mut(), reason, false, |data| {
+            calls += 1;
+            assert_eq!(data.uFlags, NIF_INFO);
+            assert_ne!(data.dwInfoFlags & NIIF_WARNING, 0);
+            assert_eq!(data.szInfo.last(), Some(&0));
+            let body = String::from_utf16_lossy(&data.szInfo);
+            assert!(body.contains(keyword) && body.contains("启动"));
+            data.uID == 2
+        });
+        assert!(sent);
+        assert_eq!(calls, 2);
+        assert!(!send_warning(std::ptr::null_mut(), reason, true, |data| {
+            assert!(String::from_utf16_lossy(&data.szInfo).contains("修复网络"));
+            false
+        }));
+    }
+}
+
+#[test]
 fn tray_click_keeps_the_displayed_intent_until_dispatch() {
     let mut state = Snapshot::default();
     state.settings.server = Some(crate::model::parse_link("hy2://test@example.org").unwrap());

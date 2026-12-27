@@ -1,6 +1,9 @@
 //! The tray lives on CPUI's event-loop thread. Callbacks only enqueue actions,
 //! so Windows can finish dispatching its menu messages before the UI changes.
-use crate::model::{Action, Snapshot};
+use crate::{
+    controller::Interruption,
+    model::{Action, Capture, Snapshot},
+};
 use anyhow::{Context, Result};
 use cpui::Waker;
 use std::sync::{
@@ -12,6 +15,61 @@ use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::Shell::{
+        NIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW,
+        Shell_NotifyIconW,
+    },
+};
+
+fn send_warning(
+    window: HWND,
+    cause: Interruption,
+    recovery: bool,
+    mut send: impl FnMut(&NOTIFYICONDATAW) -> bool,
+) -> bool {
+    // Only fixed, local text is safe on the Windows lock screen.
+    let reason = match cause {
+        Interruption::Core => "代理核心意外退出。",
+        Interruption::Capture(Capture::System) => "系统代理设置已变化或无法核实。",
+        Interruption::Capture(Capture::Tun) => "无法确认 TUN 网卡或路由仍由 Roxi 接管。",
+        Interruption::Safety => "网络安全检查未通过。",
+    };
+    let action = if recovery {
+        "请从托盘打开 Roxi，按提示修复网络。"
+    } else {
+        "请从托盘打开 Roxi，检查后重新启动代理。"
+    };
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_WARNING | NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    for (dst, c) in data
+        .szInfoTitle
+        .iter_mut()
+        .zip("Roxi 已停止接管".encode_utf16())
+    {
+        *dst = c;
+    }
+    for (dst, c) in data
+        .szInfo
+        .iter_mut()
+        .zip(reason.encode_utf16().chain(action.encode_utf16()))
+    {
+        *dst = c;
+    }
+    // tray-icon 0.21 assigns a private Win32 counter (2 for our single
+    // icon). NIM_MODIFY cannot add icons or target another window. Stop
+    // at the first accepted ID and fall back to the UI if none matched.
+    (1..=8).any(|id| {
+        data.uID = id;
+        send(&data)
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -105,6 +163,14 @@ fn icon(connected: bool) -> Result<Icon> {
 }
 
 impl Tray {
+    pub fn warn(&self, cause: Interruption, recovery: bool) -> bool {
+        send_warning(self.icon.window_handle(), cause, recovery, |data| {
+            // SAFETY: the tray owns this window and both UTF-16 buffers
+            // are zero-terminated and live throughout the synchronous call.
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, data) != 0 }
+        })
+    }
+
     pub fn new(waker: Waker, sender: Sender<Command>) -> Result<Self> {
         let status = MenuItem::new("未连接", false, None);
         let show = MenuItem::new("打开 Roxi", true, None);

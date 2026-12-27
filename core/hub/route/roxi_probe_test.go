@@ -356,6 +356,22 @@ func TestRoxiProbeAddress(t *testing.T) {
 	if roxiProbeAddress([]netip.Addr{v4}, nil, known, func(ip netip.Addr) bool { return false }).IsValid() {
 		t.Fatal("overrode matched IP rule")
 	}
+	defer tunnel.SetRoxiDirectIPv4Only(tunnel.RoxiDirectIPv4Only())
+	tunnel.SetRoxiDirectIPv4Only(true)
+	both := []netip.Addr{v6, v4}
+	if roxiProbeAddress(both, nil, known, allow) != v4 {
+		t.Error("lost IPv4 probe on mixed answer")
+	}
+	if roxiProbeAddress([]netip.Addr{v6}, nil, known, allow).IsValid() {
+		t.Error("selected IPv6 probe without IPv6 uplink")
+	}
+	if roxiProbeAddress(both, nil, v6, allow).IsValid() {
+		t.Error("probed or replaced the connected IPv6 address")
+	}
+	if roxiProbeAddress(both, []netip.Addr{v6}, known, allow).IsValid() ||
+		roxiProbeAddress(both, nil, known, netip.Addr.Is4).IsValid() {
+		t.Error("ignored IPv6 relay or rule conflict")
+	}
 }
 
 func TestRoxiProbeTLS(t *testing.T) {

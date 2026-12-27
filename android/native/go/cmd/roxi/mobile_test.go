@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -29,6 +30,11 @@ func TestSessionConstraints(t *testing.T) {
 	for _, bad := range []string{"", "null", "[]", strings.Replace(good, "127.0.0.1", "0.0.0.0", 1), strings.Replace(good, "44127", "0", 1), strings.Replace(good, "abcdefghijklmnop", "", 1)} {
 		if _, err := parameters(bad, -1); err == nil {
 			t.Fatal("accepted invalid control configuration")
+		}
+	}
+	for _, value := range []string{`"false"`, "1", "null", "[]", "{}"} {
+		if _, err := parameters(`{"roxi-direct-ipv4-only":`+value+","+good[1:], -1); err == nil {
+			t.Errorf("accepted invalid direct IPv4 option %s", value)
 		}
 	}
 	raw, err := parameters(good, -1)
@@ -92,17 +98,21 @@ func TestProtectSockets(t *testing.T) {
 	}
 }
 
-func TestDirectIPv6WithoutRoute(t *testing.T) {
+func directTestProfile(t *testing.T) string {
+	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
 	ln.Close()
-	payload := `{"external-controller":"` + addr + `","secret":"local-test-secret","ipv6":true,
+	return `{"external-controller":"` + addr + `","secret":"local-test-secret","ipv6":true,
 		"proxies":[{"name":"HY2","type":"hysteria2","server":"127.0.0.1","port":443,"password":"test"}],
 		"rules":["MATCH,DIRECT"]}`
-	if code := start(payload, t.TempDir(), -1, nil); code != 0 {
+}
+
+func TestDirectIPv6WithoutRoute(t *testing.T) {
+	if code := start(directTestProfile(t), t.TempDir(), -1, nil); code != 0 {
 		t.Fatalf("start: %d", code)
 	}
 	defer stop()
@@ -136,6 +146,58 @@ func TestDirectIPv6WithoutRoute(t *testing.T) {
 		})
 		if attempts != tc.want {
 			t.Errorf("%s %v %v: dialed %d times, want %d", tc.ip, tc.mode, tc.err, attempts, tc.want)
+		}
+	}
+}
+
+type testDatagram struct{ done chan struct{} }
+
+func (p testDatagram) LocalAddr() net.Addr                     { return &net.UDPAddr{IP: net.IPv6loopback, Port: 33221} }
+func (p testDatagram) Data() []byte                            { return []byte{1} }
+func (p testDatagram) Drop()                                   { close(p.done) }
+func (p testDatagram) WriteBack([]byte, net.Addr) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestDirectIPv4OnlyReload(t *testing.T) {
+	dir := t.TempDir()
+	defer stop()
+	original := dialer.DefaultSocketHook
+	defer func() { dialer.DefaultSocketHook = original }()
+	var attempts atomic.Int32
+	dialer.DefaultSocketHook = func(_, _ string, _ syscall.RawConn) error {
+		attempts.Add(1)
+		return resolver.ErrIPVersion // no packets leave the test process
+	}
+	for i, tc := range []struct {
+		option string
+		want   int32
+	}{{`"roxi-direct-ipv4-only":true,`, 0}, {`"roxi-direct-ipv4-only":false,`, 1}, {"", 1}} {
+		profile := "{" + tc.option + directTestProfile(t)[1:]
+		if code := start(profile, dir, -1, nil); code != 0 {
+			t.Fatalf("start: %d", code)
+		}
+		if resolver.DisableIPv6 {
+			t.Fatal("direct-only setting disabled global IPv6")
+		}
+		target := netip.MustParseAddr("2001:db8::1")
+		client, server := net.Pipe()
+		client.Close()
+		tunnel.Tunnel.HandleTCPConn(server, &C.Metadata{Type: C.TUN, NetWork: C.TCP, DstIP: target, DstPort: 80})
+		if n := attempts.Swap(0); n != tc.want {
+			t.Errorf("session %d: %d TCP socket attempts, want %d", i, n, tc.want)
+		}
+		p := testDatagram{make(chan struct{})}
+		tunnel.Tunnel.HandleUDPPacket(p, &C.Metadata{Type: C.TUN, NetWork: C.UDP, DstIP: target, DstPort: uint16(443 + i)})
+		select {
+		case <-p.done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("UDP packet not released")
+		}
+		if n := attempts.Swap(0); n != tc.want {
+			t.Errorf("session %d: %d UDP socket attempts, want %d", i, n, tc.want)
+		}
+		pauseForReload()
+		if tunnel.RoxiDirectIPv4Only() {
+			t.Fatal("paused session retained direct IPv4 restriction")
 		}
 	}
 }

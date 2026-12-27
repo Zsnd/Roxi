@@ -34,7 +34,7 @@ mod startup;
 
 pub use elevation::{Elevation, acknowledge_admin, launch_admin};
 pub use monitor::{NetworkMonitor, NetworkStamp};
-pub use network::{begin_tun, confirm_tun, network_id, owns_tun, tun_preflight};
+pub use network::{begin_tun, confirm_tun, network_id, network_state, owns_tun, tun_preflight};
 pub use ping::{PingResult, node_ping};
 pub use proxy::{
     ProxyAccess, Snapshot as ProxySnapshot, enable_proxy, previous_proxy, proxy_conflict,

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
     io::{self, Write},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, Ipv6Addr, UdpSocket},
     os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
@@ -81,7 +81,14 @@ impl Managed {
     }
 
     pub(super) fn launch(exe: &Path, work: &Path, config: &Value, check: bool) -> Result<Self> {
-        Self::launch_checked(exe, work, config, check, &|| false)
+        Self::launch_checked(
+            exe,
+            work,
+            config,
+            check,
+            config["tun"]["enable"] == true,
+            &|| false,
+        )
     }
     pub(super) fn deadline(&self) -> Instant {
         self.deadline
@@ -91,11 +98,18 @@ impl Managed {
         work: &Path,
         config: &Value,
         check: bool,
+        tun: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Self> {
         ensure!(!cancel(), "已取消连接");
         let mut cmd = Command::new(exe);
         cmd.current_dir(work).arg("-d").arg(work).args(["-f", "-"]);
+        // The bootstrap config intentionally omits TUN. Keep its IPv6 pool
+        // and routes on later applies even if the initial uplink is IPv4-only.
+        // Do not force IPv6 on a host without an IPv6 stack.
+        if tun && UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            cmd.env("SKIP_SYSTEM_IPV6_CHECK", "true");
+        }
         if check {
             cmd.arg("-t");
         }

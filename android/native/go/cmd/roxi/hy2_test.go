@@ -31,9 +31,6 @@ func (testExit) NewPacketConnection(_ context.Context, c N.PacketConn, _ M.Metad
 }
 func (testExit) NewConnection(_ context.Context, c net.Conn, m M.Metadata) error {
 	defer c.Close()
-	if m.Destination.Fqdn != "exit.test" {
-		return fmt.Errorf("unexpected test destination")
-	}
 	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 	r, err := http.ReadRequest(bufio.NewReader(c))
 	if err != nil {
@@ -41,6 +38,9 @@ func (testExit) NewConnection(_ context.Context, c net.Conn, m M.Metadata) error
 	}
 	if r.Method != "HEAD" || r.URL.Path != "/generate_204" {
 		return fmt.Errorf("unexpected test request")
+	}
+	if (r.Host != "exit.test" && r.Host != "[2001:db8::1]") || m.Destination.String() != r.Host+":80" {
+		return fmt.Errorf("unexpected test destination")
 	}
 	time.Sleep(5 * time.Millisecond)
 	_, err = io.WriteString(c, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
@@ -79,6 +79,7 @@ func TestCustomCertificateAndExit(t *testing.T) {
 	const secret = "local-integration-test"
 	payload := map[string]any{
 		"external-controller": addr, "secret": secret, "mode": "rule",
+		"ipv6": true, "roxi-direct-ipv4-only": true,
 		"proxies": []map[string]any{{"name": "HY2", "type": "hysteria2", "server": "127.0.0.1", "port": socket.LocalAddr().(*net.UDPAddr).Port, "password": password, "udp": true}},
 		"rules":   []string{"MATCH,HY2"},
 		"tls":     map[string]any{"custom-certifactes": []string{string(ca)}},
@@ -126,6 +127,9 @@ func TestCustomCertificateAndExit(t *testing.T) {
 	if !state["extra"].(map[string]any)[target].(map[string]any)["alive"].(bool) {
 		t.Fatal("exit rejected 204")
 	}
+	// Only the direct exit is restricted. The loopback HY2 server must
+	// still receive both domain names and literal IPv6 destinations.
+	call("GET", "/delay?url="+url.QueryEscape("http://[2001:db8::1]/generate_204")+"&timeout=5000&expected=204", 200)
 	if up, down := statistic.DefaultManager.Total(); up != 0 || down != 0 {
 		t.Fatal("probes counted as user traffic")
 	}

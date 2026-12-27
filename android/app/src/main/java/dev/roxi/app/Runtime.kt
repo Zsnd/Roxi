@@ -40,7 +40,7 @@ class Runtime(private val app:Roxi) {
 
     private fun start(net:Uplink,service:Tunnel?):LocalApi {
         val api=LocalApi()
-        val cfg=Policy.config(app.profile,app.snapshot.folder,api.port,api.token,net.dns).toString()
+        val cfg=Policy.config(app.profile,app.snapshot.folder,api.port,api.token,net.dns,net.directIpv4Only).toString()
         val err=Native.start(cfg,app.files.home.absolutePath,service?.attach(net.network)?:-1)
         checkUser(err.isEmpty(),err)
         return api
@@ -50,7 +50,7 @@ class Runtime(private val app:Roxi) {
         closeTester()
         tunnel=service
         Native.service=service
-        link=app.uplink()
+        link=service.physicalUplink()
         if(fresh)checkUser(link.network!=null,"请连接网络")
         val api=start(link,service)
         live=api
@@ -83,7 +83,7 @@ class Runtime(private val app:Roxi) {
 
     fun changed(service:Tunnel){
         if(tunnel!==service||service.ending)return
-        if(app.uplink()!=link) {
+        if(service.physicalUplink()!=link) {
             runCatching {reload()}.onFailure {stop(service,"网络切换失败，请重新启动")}
         }
     }

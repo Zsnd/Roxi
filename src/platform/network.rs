@@ -162,6 +162,48 @@ impl Network {
             })
     }
 
+    // TUN ownership checks deliberately include virtual and local addresses.
+    // A DIRECT dial needs a source and a default route on the same uplink.
+    fn direct_ipv4_only(&self, hardware: impl Fn(u64) -> bool) -> bool {
+        let mut ipv4 = false;
+        for a in self.adapters.iter().filter(|a| {
+            a.up && !a.reserved_name() && a.kind != IF_TYPE_SOFTWARE_LOOPBACK && a.luid != 0
+        }) {
+            let has_default = |destination: IpAddr| {
+                self.routes
+                    .iter()
+                    .any(|r| r.luid == a.luid && r.prefix == 0 && r.destination == destination)
+            };
+            // A VPN may split ::/0 into two /1 routes. Any route covering
+            // the whole global unicast range 2000::/3 is enough here.
+            let public_v6 = Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 0);
+            if self.routes.iter().any(|r| {
+                r.luid == a.luid
+                    && r.prefix <= 3
+                    && matches!(r.destination, IpAddr::V6(v6)
+                        if ipnet::Ipv6Net::new(v6, r.prefix).is_ok_and(|n| n.contains(&public_v6)))
+            }) && a
+                .ips
+                .iter()
+                .any(|ip| matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xe000 == 0x2000))
+            {
+                return false;
+            }
+            if !ipv4
+                && !a.tunnel()
+                && has_default(Ipv4Addr::UNSPECIFIED.into())
+                && a.ips.iter().any(|ip| {
+                    matches!(ip, IpAddr::V4(v4) if (1..224).contains(&v4.octets()[0])
+                        && !v4.is_loopback() && !v4.is_link_local())
+                })
+                && hardware(a.luid)
+            {
+                ipv4 = true;
+            }
+        }
+        ipv4
+    }
+
     // Multiple candidates indicate conflicting sessions. Never select one
     // according to the order in which IP Helper enumerated the adapters.
     fn sole_tun(&self) -> Option<&Adapter> {
@@ -336,6 +378,22 @@ fn route_table() -> Result<Vec<MIB_IPFORWARD_ROW2>> {
 
 pub fn network_id() -> String {
     Network::read().map(|n| n.fingerprint()).unwrap_or_default()
+}
+
+fn hardware_interface(luid: u64) -> bool {
+    let mut row = MIB_IF_ROW2::default();
+    row.InterfaceLuid.Value = luid;
+    // SAFETY: initialized row with a LUID from the same IP Helper snapshot.
+    // Bit zero is HardwareInterface, even for virtual Ethernet adapters.
+    unsafe {
+        GetIfEntry2(&mut row) == NO_ERROR && row.InterfaceAndOperStatusFlags._bitfield & 1 != 0
+    }
+}
+
+pub fn network_state() -> (String, bool) {
+    Network::read()
+        .map(|n| (n.fingerprint(), n.direct_ipv4_only(hardware_interface)))
+        .unwrap_or_default()
 }
 
 pub fn tun_preflight(dir: &Path) -> Result<String> {
@@ -628,6 +686,87 @@ mod tests {
         }
     }
 
+    fn default_v6(luid: u64) -> Route {
+        Route {
+            destination: Ipv6Addr::UNSPECIFIED.into(),
+            gateway: "fe80::1".parse().unwrap(),
+            ..default_route(luid)
+        }
+    }
+
+    #[test]
+    fn direct_ipv4_only_needs_a_working_ipv4_interface() {
+        assert!(!Network::default().direct_ipv4_only(|_| true));
+        let mut net = Network::snapshot(vec![sample("Wi-Fi", 1)], vec![default_route(2)]);
+        assert!(!net.direct_ipv4_only(|_| true));
+        net.routes.push(default_route(1));
+        assert!(net.direct_ipv4_only(|_| true));
+        assert!(!net.direct_ipv4_only(|_| false), "virtual Ethernet only");
+        net.adapters[0].up = false;
+        assert!(!net.direct_ipv4_only(|_| true));
+        net.adapters[0].up = true;
+        net.adapters[0].ips = vec!["169.254.1.2".parse().unwrap(), Ipv4Addr::LOCALHOST.into()];
+        assert!(!net.direct_ipv4_only(|_| true));
+        net.adapters[0] = sample("VPN", 1);
+        net.adapters[0].description = "WireGuard Tunnel".to_owned();
+        assert!(!net.direct_ipv4_only(|_| true));
+        net.adapters[0] = sample("loopback", 1);
+        net.adapters[0].kind = IF_TYPE_SOFTWARE_LOOPBACK;
+        assert!(!net.direct_ipv4_only(|_| true));
+    }
+
+    #[test]
+    fn direct_ipv4_only_follows_physical_routes_across_network_changes() {
+        let mut net = Network::snapshot(vec![sample("Wi-Fi", 1)], vec![default_route(1)]);
+        for (id, name) in [(2, NAME), (3, "RouteX")] {
+            let mut tun = sample(name, id);
+            tun.ips.push("2001:db8::1".parse().unwrap());
+            net.adapters.push(tun);
+            net.routes.push(default_v6(id));
+        }
+        net.adapters[0].ips.push("fe80::2".parse().unwrap());
+        net.adapters[0].ips.push("fd00::2".parse().unwrap());
+        net.routes.push(default_v6(1));
+        assert!(net.direct_ipv4_only(|_| true));
+        let mut other = sample("Ethernet", 4);
+        other.ips = vec!["2001:db8::2".parse().unwrap()];
+        net.adapters.push(other);
+        assert!(
+            net.direct_ipv4_only(|_| true),
+            "route and source on different links"
+        );
+        let mut split = net.clone();
+        split.adapters.last_mut().unwrap().kind = IF_TYPE_TUNNEL;
+        for destination in ["::", "8000::"] {
+            split.routes.push(Route {
+                prefix: 1,
+                destination: destination.parse().unwrap(),
+                ..default_v6(4)
+            });
+        }
+        assert!(!split.direct_ipv4_only(|_| true), "VPN split default");
+        net.routes.push(Route {
+            prefix: 3,
+            destination: "2000::".parse().unwrap(),
+            ..default_v6(4)
+        });
+        assert!(!net.direct_ipv4_only(|_| true), "public IPv6 route");
+        net.routes.pop();
+        net.routes.push(default_v6(4));
+        assert!(
+            !net.direct_ipv4_only(|_| true),
+            "IPv6 is available on another link"
+        );
+        net.adapters.last_mut().unwrap().kind = IF_TYPE_TUNNEL;
+        assert!(!net.direct_ipv4_only(|luid| luid == 1), "VPN has IPv6");
+        net.adapters.last_mut().unwrap().up = false;
+        assert!(net.direct_ipv4_only(|_| true));
+        net.adapters[0].ips.push("2001:db8::3".parse().unwrap());
+        assert!(!net.direct_ipv4_only(|_| true), "dual stack");
+        net.routes.retain(|r| r.destination.is_ipv6());
+        assert!(!net.direct_ipv4_only(|_| true), "IPv6 only");
+    }
+
     #[test]
     fn removing_routes_alone_cannot_complete_tun_recovery() {
         for alias in [NAME, "RouteX"] {
@@ -717,6 +856,15 @@ mod tests {
         net.routes.push(six.clone());
         state.acquired = state.identify(&net);
         assert!(state.owns(&net));
+        assert!(net.direct_ipv4_only(|_| true));
+        let mut dual = net.clone();
+        dual.adapters[0].ips.push("2001:db8::4".parse().unwrap());
+        dual.routes.push(default_v6(1));
+        assert!(state.owns(&dual));
+        assert!(!dual.direct_ipv4_only(|_| true));
+        dual.routes
+            .retain(|r| r.luid != 2 || r.destination.is_ipv4());
+        assert!(!state.owns(&dual));
         net.routes.remove(1); // Physical IPv4 is still present.
         assert!(state.identify(&net).is_none());
         assert!(!state.owns(&net));

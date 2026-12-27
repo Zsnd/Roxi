@@ -69,7 +69,7 @@ object Policy {
         add(if(mode==Mode.DIRECT)"MATCH,DIRECT" else "MATCH,HY2")
     }
 
-    fun config(profile:Profile,dir:File,port:Int,token:String,systemDns:List<String>):JSONObject {
+    fun config(profile:Profile,dir:File,port:Int,token:String,systemDns:List<String>,directIpv4Only:Boolean=false):JSONObject {
         val n=Profiles.validate(requireNotNull(profile.node))
         val outbound=JSONObject().put("type","hysteria2").put("name","HY2").put("server",n.host)
             .put("port",n.port.toInt()).put("udp",true).put("skip-cert-verify",false).put("password",n.password)
@@ -98,6 +98,7 @@ object Policy {
             .put("inet6-address",JSONArray().put("fdfe:dcba:9876::1/126"))
             .put("dns-hijack",JSONArray().put("any:53").put("tcp://any:53"))
         val cfg=JSONObject().put("mode","rule").put("log-level","silent").put("ipv6",true).put("allow-lan",false)
+            .put("roxi-direct-ipv4-only",directIpv4Only)
             .put("external-controller","127.0.0.1:$port").put("secret",token).put("find-process-mode","always")
             .put("geo-auto-update",false).put("dns",dns).put("tun",tun).put("proxies",JSONArray().put(outbound))
             .put("profile",JSONObject().put("store-selected",false).put("store-fake-ip",false))

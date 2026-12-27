@@ -1,10 +1,17 @@
 # Mihomo for Roxi
 
 Roxi uses a modified build of [MetaCubeX/mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36).
-The changes in `v1.19.36-roxi.3` are dated 2026-12-26. The upstream [license](LICENSE) applies.
+The changes in `v1.19.36-roxi.4` are dated 2026-12-27. The upstream [license](LICENSE) applies.
 
 ## Changes
 
+- `adapter/outbound/direct.go` applies the current network's IPv4-only hint
+  after a DIRECT decision. It skips public IPv6 literals and uses IPv4 for
+  public names. Windows updates the hint via the authenticated local
+  `PUT /proxies/DIRECT/ip-stack?ipv4-only=true|false` endpoint. Android sets
+  it per session. Neither changes the HY2 relay or its target addresses.
+  Automatic direct dials still require all answers to pass the rule checks.
+  Windows also stops retrying an unreachable literal IPv6 route.
 - `tunnel/statistic/` counts TCP and UDP bytes by actual exit, including
   short-lived connections. TUN and SOCKS5 UDP mappings distinguish destinations
   even when one socket uses multiple exits. The memory and connection endpoints
@@ -55,7 +62,7 @@ go test -tags with_gvisor -trimpath -mod=readonly ./tunnel/statistic
 go test -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route -run '^TestRoxi'
 $env:ROXI_DOWNLOAD_TEST='1'
 go test -v -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel -run '^TestRoxiDownload$'
-go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.3 -w -s -buildid=' -o mihomo.exe .
+go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.4 -w -s -buildid=' -o mihomo.exe .
 ```
 
 For a new revision, recheck the Hysteria 2 lazy first-write contract and rerun

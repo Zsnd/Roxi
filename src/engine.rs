@@ -29,7 +29,7 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const EXE_HASH: &str = "c052c6a695131e665fe472a0542f2b42001282a795c2075885b17c214440a62f";
+const EXE_HASH: &str = "41c3e0c7aaddbffda5805996f0cfd0dbe4c2e5155e322a52c8f5f9e0a473d6f2";
 const DLL_HASH: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 // Same target as v2rayN's default real connection test. Never use a URL
 // taken from an imported profile or an earlier version's settings.
@@ -139,6 +139,19 @@ impl Listener {
     }
 }
 
+#[derive(Default)]
+struct DirectIpStack(Option<bool>);
+
+impl DirectIpStack {
+    fn sync(&mut self, desired: bool, put: impl FnOnce() -> Option<StatusCode>) {
+        if self.0 != Some(desired) {
+            // A lost reply may have followed a successful PUT. Forget the
+            // previous value too so the next network poll always retries.
+            self.0 = (put() == Some(StatusCode::NO_CONTENT)).then_some(desired);
+        }
+    }
+}
+
 pub struct Core {
     process: Managed,
     runtime: VerifiedRuntime,
@@ -150,6 +163,7 @@ pub struct Core {
     client: Client,
     config: Value,
     active_rules: Option<String>,
+    direct_stack: DirectIpStack,
     tun: bool,
     stopped: bool,
 }
@@ -214,7 +228,7 @@ impl Core {
             .connect_timeout(Duration::from_secs(1))
             .timeout(Duration::from_secs(3))
             .build()?;
-        Managed::launch_checked(&runtime.exe, work.path(), &config, true, cancel)?
+        Managed::launch_checked(&runtime.exe, work.path(), &config, true, tun, cancel)?
             .wait_checked(cancel)?;
         // v1.19.36 constructs Hysteria 2's TLS verifier while parsing, before
         // ApplyConfig installs custom CAs. Prime the trust store first. This
@@ -227,7 +241,7 @@ impl Core {
         });
         drop((mixed, udp, controller));
         let process =
-            Managed::launch_checked(&runtime.exe, work.path(), &bootstrap, false, cancel)?;
+            Managed::launch_checked(&runtime.exe, work.path(), &bootstrap, false, tun, cancel)?;
         let mut core = Self {
             process,
             runtime,
@@ -239,10 +253,13 @@ impl Core {
             client,
             config,
             active_rules,
+            direct_stack: DirectIpStack::default(),
             tun,
             stopped: false,
         };
         core.wait_ready(cancel)?;
+        let (_, ipv4_only) = crate::platform::network_state();
+        core.sync_direct_stack(ipv4_only);
         core.apply(&core.config)?;
         Ok(core)
     }
@@ -252,6 +269,19 @@ impl Core {
             .request(method, format!("http://127.0.0.1:{}{path}", self.ctl))
             .bearer_auth(&self.secret)
     }
+
+    pub fn sync_direct_stack(&mut self, ipv4_only: bool) {
+        let request = self.request(reqwest::Method::PUT, "/proxies/DIRECT/ip-stack");
+        self.direct_stack.sync(ipv4_only, || {
+            request
+                .query(&[("ipv4-only", ipv4_only)])
+                .timeout(Duration::from_millis(750))
+                .send()
+                .ok()
+                .map(|response| response.status())
+        });
+    }
+
     fn get(&self, path: &str) -> Result<Value> {
         Ok(self
             .request(reqwest::Method::GET, path)
@@ -267,7 +297,7 @@ impl Core {
             ensure!(self.alive(), "Mihomo 启动失败，请检查本地端口与配置");
             if self.process.owns_ports(self.port, self.ctl)? {
                 let version = self.get("/version").context("核心身份验证失败")?;
-                ensure!(version["version"] == "v1.19.36-roxi.3", "核心版本不匹配");
+                ensure!(version["version"] == "v1.19.36-roxi.4", "核心版本不匹配");
                 return Ok(());
             }
             sleep(Duration::from_millis(75));

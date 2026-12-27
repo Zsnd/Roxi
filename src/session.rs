@@ -46,6 +46,18 @@ pub struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn detached_tun(core: Core, dir: &Path) -> Self {
+        // No real capture or journal. Ownership will fail on the next
+        // poll and release must never touch the machine's network settings.
+        Self {
+            core,
+            capture: ActiveCapture::Tun,
+            dir: dir.to_owned(),
+            released: true,
+        }
+    }
+
     pub fn activate(
         dir: &Path,
         settings: &Settings,

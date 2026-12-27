@@ -11,16 +11,39 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Build
+import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructTimeval
+import java.net.Inet4Address
 import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 
-data class Uplink(val network:Network?,val dns:List<String>,val scope:String,val epoch:String="offline")
+data class Uplink(val network:Network?,val dns:List<String>,val scope:String,val epoch:String="offline",
+                  val directIpv4Only:Boolean=false)
+
+// Use the routes and preferred source addresses of a single physical network.
+// Missing information must not suppress IPv6 on an IPv6-only or changing link.
+internal fun directIpv4Only(defaults:List<InetAddress>,sources:List<InetAddress>):Boolean {
+    if(defaults.none{it is Inet4Address} || sources.none{
+        it is Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress &&
+            !it.isLinkLocalAddress && !it.isMulticastAddress
+    })return false
+    val globalV6=sources.any{it is Inet6Address && (it.address[0].toInt() and 0xe0)==0x20}
+    return !globalV6 || defaults.none{it is Inet6Address}
+}
+
+private fun android.net.LinkAddress.preferred():Boolean {
+    val f=flags
+    return scope==OsConstants.RT_SCOPE_UNIVERSE &&
+        (f and (OsConstants.IFA_F_DADFAILED or OsConstants.IFA_F_DEPRECATED))==0 &&
+        ((f and OsConstants.IFA_F_TENTATIVE)==0 || (f and OsConstants.IFA_F_OPTIMISTIC)!=0)
+}
 
 // An Android Network handle remains stable across application restarts
 // but may repeat after reboot. Fail closed if the boot counter is unreadable.
@@ -29,22 +52,35 @@ internal fun networkEpoch(handle:Long,boot:Int?):String {
     val generation=boot?.takeIf {it>=0}?.toString()?:processEpoch
     return "$generation:$handle"
 }
+
+// A score alone cannot tell which interface Android will use for a
+// protected socket when the VPN hides the physical default network.
+internal fun <T:Any> confirmedUplink(count:Int,selected:T,active:T?,preferred:T?)=
+    count==1 || selected==active || selected==preferred
+
 @Suppress("DEPRECATION")
-fun Context.uplink():Uplink {
+fun Context.uplink(preferred:Network?=null):Uplink {
     val cm=getSystemService(ConnectivityManager::class.java)
-    val n=cm.allNetworks.mapNotNull {net->
+    val active=cm.activeNetwork
+    val candidates=cm.allNetworks.mapNotNull {net->
         val c=cm.getNetworkCapabilities(net)?:return@mapNotNull null
         if(!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
             !c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))return@mapNotNull null
-        val score=(if(net==cm.activeNetwork)8 else 0)+
+        val score=(if(net==active)16 else 0)+
+            (if(net==preferred)8 else 0)+
             (if(c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))4 else 0)+
             (if(c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))2 else 0)+
             (if(c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))1 else 0)
         net to score
-    }.maxByOrNull{it.second}?.first?:return Uplink(null,emptyList(),"offline")
+    }
+    val n=candidates.maxByOrNull{it.second}?.first?:return Uplink(null,emptyList(),"offline")
     val link=cm.getLinkProperties(n)
     val dns=link?.dnsServers.orEmpty().mapNotNull{it.hostAddress}
-    val gateway=link?.routes.orEmpty().filter{it.isDefaultRoute}.mapNotNull{it.gateway?.hostAddress}.sorted()
+    val defaults=link?.routes.orEmpty().filter{it.isDefaultRoute}
+    val gateway=defaults.mapNotNull{it.gateway?.hostAddress}.sorted()
+    val ipv4Only=confirmedUplink(candidates.size,n,active,preferred) &&
+        directIpv4Only(defaults.map{it.destination.address},
+            link?.linkAddresses.orEmpty().filter{it.preferred()}.map{it.address})
     val prefixes=link?.linkAddresses.orEmpty().map{
         val bits=it.prefixLength
         val prefix=it.address.address.mapIndexed{i,b->
@@ -54,7 +90,7 @@ fun Context.uplink():Uplink {
     }.distinct().sorted()
     val boot=runCatching {Settings.Global.getInt(contentResolver,Settings.Global.BOOT_COUNT)}.getOrNull()
     return Uplink(n,dns,listOf(link?.interfaceName,gateway,prefixes,dns).joinToString("|"),
-        networkEpoch(n.networkHandle,boot))
+        networkEpoch(n.networkHandle,boot),ipv4Only)
 }
 
 // Android permits datagram ping sockets without root. Explicitly bind to the
@@ -87,6 +123,8 @@ class Tunnel:VpnService(){
     private val app get()=application as Roxi
     private val cm by lazy { getSystemService(ConnectivityManager::class.java) }
     private var callback:ConnectivityManager.NetworkCallback?=null
+    @Volatile private var bestPhysical:Network?=null
+    internal fun physicalUplink()=app.uplink(bestPhysical)
     private var tun:ParcelFileDescriptor?=null
     private val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     private val launch by lazy {PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),flags)}
@@ -123,12 +161,23 @@ class Tunnel:VpnService(){
             startForeground(505,notification)
             val request=NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+            // activeNetwork can be the VPN itself. Ask Android which non-VPN
+            // network it prefers when both Wi-Fi and cellular are connected.
             callback=object:ConnectivityManager.NetworkCallback(){
-                override fun onAvailable(network:Network){app.networkChanged(this@Tunnel)}
-                override fun onLost(network:Network){app.networkChanged(this@Tunnel)}
+                override fun onAvailable(network:Network){
+                    if(Build.VERSION.SDK_INT>=31)bestPhysical=network
+                    app.networkChanged(this@Tunnel)
+                }
+                override fun onLost(network:Network){
+                    if(bestPhysical==network)bestPhysical=null
+                    app.networkChanged(this@Tunnel)
+                }
                 override fun onLinkPropertiesChanged(network:Network,link:android.net.LinkProperties){app.networkChanged(this@Tunnel)}
                 override fun onCapabilitiesChanged(network:Network,c:NetworkCapabilities){app.networkChanged(this@Tunnel)}
-            }.also{cm.registerNetworkCallback(request,it)}
+            }.also{
+                if(Build.VERSION.SDK_INT>=31)cm.registerBestMatchingNetworkCallback(request,it,Handler(mainLooper))
+                else cm.registerNetworkCallback(request,it)
+            }
             app.connect(this)
         }catch(_:Exception){app.error("无法启动 VPN 服务");end()}
         return START_NOT_STICKY

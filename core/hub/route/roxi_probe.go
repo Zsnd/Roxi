@@ -82,6 +82,10 @@ func roxiProbeAddress(ips, nodes []netip.Addr, known netip.Addr, allow func(neti
 			selected = ip
 		}
 	}
+	// An existing IPv6 connection cannot authorize testing a different IP.
+	if selected.Is6() && tunnel.RoxiDirectIPv4Only() {
+		return netip.Addr{}
+	}
 	return selected
 }
 
