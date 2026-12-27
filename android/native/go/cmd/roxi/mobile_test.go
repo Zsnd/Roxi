@@ -16,6 +16,7 @@ import (
 
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/process"
+	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/listener"
@@ -88,6 +89,54 @@ func TestProtectSockets(t *testing.T) {
 	name, err := process.FindPackageName(&C.Metadata{Type: C.TUN, NetWork: C.TCP, SrcIP: ip, DstIP: ip.Next(), SrcPort: 12000, DstPort: 443})
 	if err != nil || name != "dev.example.app" {
 		t.Fatal("app lookup failed")
+	}
+}
+
+func TestDirectIPv6WithoutRoute(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	payload := `{"external-controller":"` + addr + `","secret":"local-test-secret","ipv6":true,
+		"proxies":[{"name":"HY2","type":"hysteria2","server":"127.0.0.1","port":443,"password":"test"}],
+		"rules":["MATCH,DIRECT"]}`
+	if code := start(payload, t.TempDir(), -1, nil); code != 0 {
+		t.Fatalf("start: %d", code)
+	}
+	defer stop()
+	original := dialer.DefaultSocketHook
+	defer func() { dialer.DefaultSocketHook = original }()
+	for _, tc := range []struct {
+		ip   string
+		mode C.DNSMode
+		err  error
+		want int
+	}{
+		{"2001:db8::1", C.DNSNormal, syscall.ENETUNREACH, 1},
+		{"2001:db8::1", C.DNSNormal, syscall.ECONNRESET, 2},
+		{"192.0.2.1", C.DNSNormal, syscall.ENETUNREACH, 2},
+		{"2001:db8::1", C.DNSHosts, syscall.ENETUNREACH, 2},
+	} {
+		attempts := 0
+		// Fail before any packet leaves the host. A terminal second error
+		// bounds the test for failures that should still be retried.
+		dialer.DefaultSocketHook = func(_, _ string, _ syscall.RawConn) error {
+			attempts++
+			if attempts == 1 {
+				return tc.err
+			}
+			return resolver.ErrIPVersion
+		}
+		client, server := net.Pipe()
+		client.Close()
+		tunnel.Tunnel.HandleTCPConn(server, &C.Metadata{
+			Type: C.TUN, NetWork: C.TCP, DNSMode: tc.mode, DstIP: netip.MustParseAddr(tc.ip), DstPort: 80,
+		})
+		if attempts != tc.want {
+			t.Errorf("%s %v %v: dialed %d times, want %d", tc.ip, tc.mode, tc.err, attempts, tc.want)
+		}
 	}
 }
 
