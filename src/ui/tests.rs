@@ -970,10 +970,7 @@ fn explicitly_requested_disconnect_can_cancel_an_inflight_connect() {
     ));
 }
 
-// Capture the release frame itself. The next frame has already consumed the
-// request that the native window host receives.
-fn title_bar_click(window: &mut Window, label: &str) -> cpui::FrameOutput {
-    window.draw();
+fn title_bar_center(window: &Window, label: &str) -> (f32, f32) {
     let button = window
         .ctx
         .accessibility()
@@ -985,13 +982,20 @@ fn title_bar_click(window: &mut Window, label: &str) -> cpui::FrameOutput {
         .bounds()
         .unwrap();
     assert!(
-        button.x0 >= 0. && button.x1 <= 530. && button.y1 <= 56.,
+        button.x0 >= 0. && button.x1 <= window.bounds.0 && button.y1 <= 56.,
         "{label}: {button:?}"
     );
-    window.ctx.input.pointer = Some((
+    (
         ((button.x0 + button.x1) / 2.) as f32,
         ((button.y0 + button.y1) / 2.) as f32,
-    ));
+    )
+}
+
+// Capture the release frame itself. The next frame has already consumed the
+// request that the native window host receives.
+fn title_bar_click(window: &mut Window, label: &str) -> cpui::FrameOutput {
+    window.draw();
+    window.ctx.input.pointer = Some(title_bar_center(window, label));
     (window.ctx.input.pressed, window.ctx.input.down) = (true, true);
     window.draw();
     (window.ctx.input.released, window.ctx.input.down) = (true, false);
@@ -999,29 +1003,39 @@ fn title_bar_click(window: &mut Window, label: &str) -> cpui::FrameOutput {
 }
 
 #[test]
+fn title_bar_window_buttons_keep_names_without_hover_tooltips() {
+    for (label, tooltip) in [("设置", true), ("最小化", false), ("关闭", false)] {
+        let mut w = Window::new(themes().0, 530., 500.);
+        w.draw();
+        w.ctx.input.pointer = Some(title_bar_center(&w, label));
+        let now = std::time::Instant::now();
+        w.ctx.input.time = Some(now);
+        w.draw();
+        w.ctx.input.time = Some(now + std::time::Duration::from_secs(1));
+        w.draw();
+        let shown = w
+            .ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == cpui::accesskit::Role::Tooltip);
+        assert_eq!(shown, tooltip, "{label}");
+    }
+}
+
+#[test]
 fn close_button_has_distinct_hover_and_pressed_colors_in_both_themes() {
     for theme in [themes().0, themes().1] {
         let mut w = Window::new(theme, 640., 640.);
         w.draw();
-        let rect = w
-            .ctx
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, n)| n.label() == Some("关闭"))
-            .unwrap()
-            .1
-            .bounds()
-            .unwrap();
-        let x = ((rect.x0 + rect.x1) / 2.) as usize;
-        let y = ((rect.y0 + rect.y1) / 2.) as usize;
+        let (x, y) = title_bar_center(&w, "关闭");
         let colors = |w: &Window| {
             let frame = w.target.snapshot();
-            let center = y * 640 + x;
+            let center = y as usize * 640 + x as usize;
             (frame.pixels[center - 9], frame.pixels[center])
         };
         let idle = colors(&w);
-        w.ctx.input.pointer = Some((x as f32, y as f32));
+        w.ctx.input.pointer = Some((x, y));
         w.draw();
         assert_eq!(colors(&w), (0xffe81123, 0xffffffff));
         (w.ctx.input.pressed, w.ctx.input.down) = (true, true);
@@ -1193,6 +1207,58 @@ fn proxy_port_is_read_only_while_running() {
     assert!(!labels.contains(&"本地代理端口".into()));
     assert!(!labels.contains(&"保存端口".into()));
     assert!(w.host.actions.is_empty());
+}
+
+#[test]
+fn home_offers_one_click_update_only_when_a_release_is_available() {
+    for (theme, width) in [(themes().0, 530.), (themes().1, 640.)] {
+        let mut w = Window::new(theme, width, 500.);
+        w.host.snapshot.settings.server = Some(parse_link("hy2://test@example.org").unwrap());
+        w.host.snapshot.connected = true;
+        for status in [AppUpdate::Idle, AppUpdate::Checking, AppUpdate::Current] {
+            w.host.snapshot.app_update = status;
+            w.draw();
+            assert!(!ui_texts(&w).iter().any(|s| s.contains("更新并重启")));
+        }
+        w.host.snapshot.app_update = AppUpdate::Available("1.2.3".into());
+        w.draw();
+        assert!(ui_texts(&w).iter().any(|s| s.contains("v1.2.3")));
+        w.controls_fit(&["更新并重启"]);
+        w.host.snapshot.updating = true;
+        w.click("更新并重启");
+        assert!(w.host.actions.is_empty());
+        w.host.snapshot.updating = false;
+        w.click("更新并重启");
+        assert!(w.host.view.page == Page::Home);
+        assert!(matches!(w.host.actions.as_slice(), [Action::UpdateApp(v)] if v == "1.2.3"));
+        w.host.snapshot.app_update = AppUpdate::Preparing;
+        w.draw();
+        assert!(ui_texts(&w).iter().any(|s| s.contains("正在更新 Roxi")));
+        assert!(!ui_texts(&w).iter().any(|s| s.contains("更新并重启")));
+    }
+}
+
+#[test]
+fn home_update_respects_elevation_and_keeps_manual_checks_separate() {
+    let mut w = Window::new(themes().0, 530., 640.);
+    w.host.snapshot.admin = true;
+    w.host.snapshot.app_update = AppUpdate::Available("65535.65535.65535".into());
+    w.draw();
+    let text = ui_texts(&w);
+    assert!(text.iter().any(|s| s.contains("普通权限")));
+    assert!(!text.iter().any(|s| s == "更新并重启"));
+    w.host.snapshot.admin = false;
+    w.host.snapshot.recovery = true;
+    w.draw();
+    assert!(!ui_texts(&w).iter().any(|s| s == "更新并重启"));
+    w.host.snapshot.recovery = false;
+    w.host.snapshot.app_update = AppUpdate::Idle;
+    w.host.view.navigate(Page::Network);
+    w.click("检查新版");
+    assert!(matches!(w.host.actions.as_slice(), [Action::CheckApp]));
+    w.host.snapshot.app_update = AppUpdate::Available("1.2.3".into());
+    w.click("更新并重启");
+    assert!(matches!(w.host.actions.last(), Some(Action::UpdateApp(v)) if v == "1.2.3"));
 }
 
 #[test]

@@ -3,6 +3,7 @@ package dev.roxi.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -13,6 +14,7 @@ import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -160,13 +162,17 @@ private fun Navigation(current: Page, go: (Page) -> Unit) {
             for (entry in listOf(Page.Home, Page.Rules, Page.Flows)) {
                 val selected = current == entry
                 val tint = if (selected) palette.primary else palette.onSurfaceVariant
+                var focused by remember(entry) { mutableStateOf(false) }
                 Column(
-                    Modifier.weight(1f).clip(fieldShape).selectable(selected, role = Role.Tab) { go(entry) }
+                    Modifier.weight(1f).clip(fieldShape)
+                        .onFocusChanged { focused = it.isFocused }
+                        .selectable(selected, interactionSource = null, indication = null, role = Role.Tab) { go(entry) }
                         .padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Box(Modifier.size(60.dp, 32.dp)
+                        .then(if (focused) Modifier.border(2.dp, palette.primary, CircleShape) else Modifier)
                         .background(if (selected) palette.primaryContainer else Color.Transparent, CircleShape),
                         contentAlignment = Alignment.Center) {
                         Glyph(requireNotNull(entry.mark), tint)

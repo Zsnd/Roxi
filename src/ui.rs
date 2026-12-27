@@ -184,19 +184,24 @@ impl UiState {
     }
 
     fn window_controls(ui: &mut Ui<'_>) {
-        if ui
-            .button("最小化")
-            .icon(Icon::Minus)
-            .icon_only()
-            .ghost()
-            .tooltip("最小化")
-            .clicked()
-        {
+        // CPUI requires a tooltip for icon_only(). Keep the same square hit
+        // area and center the icon without a text gap or a visible tooltip.
+        let theme = Theme {
+            spacing: 0.,
+            ..ui.theme()
+        };
+        if ui.with_theme(theme, |ui| {
+            ui.button("")
+                .aria_label("最小化")
+                .icon(Icon::Minus)
+                .w(theme.control_height)
+                .ghost()
+                .clicked()
+        }) {
             ui.minimize_window();
         }
         // Link keeps the icon button transparent. Change the glyph and its
         // background together so the cross stays legible in both themes.
-        let theme = ui.theme();
         let close = Theme {
             accent: theme.foreground,
             accent_hover: Color::hex(0xffffff),
@@ -209,11 +214,11 @@ impl UiState {
                 .hover(|s| s.bg(Color::hex(0xe81123)))
                 .active(|s| s.bg(Color::hex(0xc50f1f)))
                 .children(|ui| {
-                    ui.button("关闭")
+                    ui.button("")
+                        .aria_label("关闭")
                         .icon(Icon::Close)
-                        .icon_only()
+                        .w(theme.control_height)
                         .link()
-                        .tooltip("关闭")
                         .clicked()
                 })
         });

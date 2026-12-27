@@ -543,12 +543,17 @@ impl UiState {
                     .disabled(
                         state.busy
                             || state.app_update.busy()
+                            || (state.updating
+                                && matches!(state.app_update, AppUpdate::Available(_)))
                             || state.recovery
                             || state.repair_only,
                     )
                     .clicked()
                 {
-                    send(Action::UpdateApp)
+                    send(match &state.app_update {
+                        AppUpdate::Available(version) => Action::UpdateApp(version.clone()),
+                        _ => Action::CheckApp,
+                    })
                 }
             });
             ui.row().w_fill().items_center().gap(8).children(|ui| {

@@ -216,6 +216,7 @@ fn clock() -> String {
     )
 }
 struct Worker {
+    next_app_check: Instant,
     release: Option<JoinHandle<Result<release::Outcome>>>,
     cancel_release: Arc<AtomicBool>,
     learning: learning::Learning,
@@ -262,6 +263,7 @@ impl Worker {
         );
         Self {
             dir,
+            next_app_check: now,
             release: None,
             cancel_release: Default::default(),
             s,
@@ -736,7 +738,8 @@ impl Worker {
             }
             Action::Clear => self.s.recent.clear(),
             Action::Update => self.start_update(true),
-            Action::UpdateApp => self.start_release()?,
+            Action::CheckApp => self.check_app()?,
+            Action::UpdateApp(version) => self.install_app(version)?,
             Action::Restore(next) => {
                 ensure!(
                     self.session.is_none() && !platform::recovery_pending(&self.dir),
@@ -1106,6 +1109,9 @@ impl Worker {
         self.last_tick = SystemTime::now();
         if self.update.as_ref().is_some_and(JoinHandle::is_finished) {
             self.finish_update();
+        }
+        if allow_updates {
+            self.check_app_if_due(now, crate::update::check);
         }
         if allow_updates
             && !self.s.repair_only
