@@ -7,7 +7,7 @@ resolver = "3"
 
 [package]
 name = "roxi"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2024"
 publish = false
 description = "A Windows desktop client for Hysteria 2 with rule-based and adaptive routing"
