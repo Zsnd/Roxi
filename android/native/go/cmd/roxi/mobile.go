@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -170,6 +171,20 @@ func parameters(payload string, fd int) (*config.RawConfig, error) {
 
 var errCertificate = errors.New("invalid custom certificate")
 
+type mobileDirect struct{ C.Proxy }
+
+func (d mobileDirect) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error) {
+	conn, err := d.Proxy.DialContext(ctx, m)
+	// Android's VPN can offer IPv6 on an IPv4-only uplink. For a literal
+	// address there's no other DNS answer to try. Mark this dial as terminal
+	// so the app can fall back without waiting for the tunnel's retry budget.
+	if err != nil && m.Type == C.TUN && m.NetWork == C.TCP && m.DNSMode == C.DNSNormal &&
+		m.Host == "" && m.DstIP.Unmap().Is6() && errors.Is(err, syscall.ENETUNREACH) {
+		return conn, errors.Join(resolver.ErrIPv6Disabled, err)
+	}
+	return conn, err
+}
+
 func parseSession(raw *config.RawConfig) (*config.Config, error) {
 	// HY2 captures a pointer to the CA pool during ParseRawConfig. Waiting
 	// until ApplyConfig would trust the private CA only for unrelated HTTP
@@ -184,7 +199,12 @@ func parseSession(raw *config.RawConfig) (*config.Config, error) {
 		}
 		raw.TLS.CustomTrustCert = nil
 	}
-	return config.ParseRawConfig(raw)
+	cfg, err := config.ParseRawConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Proxies["DIRECT"] = mobileDirect{cfg.Proxies["DIRECT"]}
+	return cfg, nil
 }
 
 // Parser diagnostics may include credentials or paths. Never forward their
