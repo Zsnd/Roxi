@@ -1,7 +1,10 @@
 //! Isolated endurance test. Never open a profile, apply system settings or
 //! dispatch user commands from this process.
 use super::*;
-use std::time::Instant;
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Instant,
+};
 
 #[test]
 fn only_an_explicit_bounded_test_duration_is_allowed() {
