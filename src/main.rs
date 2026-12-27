@@ -23,18 +23,21 @@ use controller::{Event, Service};
 use cpui::{App, AppControl, Window};
 use model::{Action, Snapshot};
 use std::{
+    cell::Cell,
     env,
     ffi::OsString,
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering},
-        mpsc::{self, Receiver},
-    },
+    rc::Rc,
+    sync::mpsc::{self, Receiver},
     thread,
     time::Duration,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{
+        IsWindowVisible, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE, ShowWindow,
+    },
+};
 
 fn message(text: &str) {
     let message: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
@@ -50,7 +53,7 @@ fn message(text: &str) {
 
 // winit reapplies its own style when the tray restores the window. Leave
 // resizing and minimizing intact and only update a re-enabled maximize box.
-fn configure_window(ui: &cpui::Ui<'_>, icons: &mut Option<mark::WindowIcons>) {
+fn configure_window(ui: &cpui::Ui<'_>, icons: &mut Option<mark::WindowIcons>) -> HWND {
     use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DeleteMenu, GWL_STYLE, GetSystemMenu, GetWindowLongW, MF_BYCOMMAND, SC_MAXIMIZE,
@@ -58,7 +61,7 @@ fn configure_window(ui: &cpui::Ui<'_>, icons: &mut Option<mark::WindowIcons>) {
         SetWindowPos, WS_MAXIMIZEBOX,
     };
     let Ok(RawWindowHandle::Win32(handle)) = ui.window_handle().map(|h| h.as_raw()) else {
-        return;
+        return std::ptr::null_mut();
     };
     let hwnd = handle.hwnd.get() as *mut _;
     // SAFETY: the handle belongs to this live window on the UI thread. The
@@ -81,6 +84,19 @@ fn configure_window(ui: &cpui::Ui<'_>, icons: &mut Option<mark::WindowIcons>) {
             );
         }
     }
+    hwnd
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrayCheck {
+    Close,
+    Reopen,
+    Minimize,
+    CloseMinimized,
+    ReopenMinimized,
+    AwaitDraw,
+    VerifyRestored,
+    Passed,
 }
 
 struct Desktop {
@@ -91,19 +107,26 @@ struct Desktop {
     view: ui::UiState,
     worker: Option<Service>,
     tray: Option<tray::Tray>,
+    hwnd: HWND,
     icons: Option<mark::WindowIcons>,
     clicks: Option<Receiver<tray::Command>>,
     waker: Option<cpui::Waker>,
     hide: bool,
     quitting: bool,
-    smoke: Option<Arc<AtomicU8>>,
+    smoke: Option<Rc<Cell<TrayCheck>>>,
 }
 impl App for Desktop {
     fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
-        configure_window(ui, &mut self.icons);
+        self.hwnd = configure_window(ui, &mut self.icons);
         let Some(service) = &self.worker else { return };
         let mut action = None;
         self.view.draw(ui, &self.state, &mut |a| action = Some(a));
+        // The second tray restore must actually draw again before the test exits.
+        if let Some(stage) = &self.smoke
+            && stage.get() == TrayCheck::AwaitDraw
+        {
+            stage.set(TrayCheck::VerifyRestored);
+        }
         if let Some(action) = action
             && self.smoke.is_none()
         {
@@ -229,24 +252,49 @@ impl App for Desktop {
             show = true;
         }
         if let Some(stage) = &self.smoke {
-            match stage.load(Ordering::Relaxed) {
-                0 if self.tray.is_some() => stage.store(1, Ordering::Relaxed),
-                1 => {
+            use TrayCheck::*;
+            // Exercise close-to-tray both normally and from a minimized taskbar
+            // window. CPUI's visibility flag alone does not prove Windows showed it.
+            let visible = app.is_window_visible(Window::MAIN);
+            let minimized = app.is_window_minimized(Window::MAIN);
+            // SAFETY: the main window stays alive on this thread until quit.
+            let shown = !self.hwnd.is_null() && unsafe { IsWindowVisible(self.hwnd) != 0 };
+            let restored = visible && shown && !minimized;
+            match stage.get() {
+                Close if self.tray.is_some() && restored => {
                     app.request_close(Window::MAIN);
-                    stage.store(2, Ordering::Relaxed);
+                    stage.set(Reopen);
                 }
-                2 if !app.is_window_visible(Window::MAIN) => {
+                Reopen if !visible && !shown => {
                     show = true;
-                    stage.store(3, Ordering::Relaxed);
+                    stage.set(Minimize);
                 }
-                3 if app.is_window_visible(Window::MAIN) => {
-                    stage.store(4, Ordering::Relaxed);
+                Minimize if restored => {
+                    app.minimize_window(Window::MAIN);
+                    stage.set(CloseMinimized);
+                }
+                CloseMinimized if shown && minimized => {
+                    app.request_close(Window::MAIN);
+                    stage.set(ReopenMinimized);
+                }
+                ReopenMinimized if !visible && !shown => {
+                    show = true;
+                    stage.set(AwaitDraw);
+                }
+                VerifyRestored if restored => {
+                    stage.set(Passed);
                     service.send(Action::Quit);
                 }
                 _ => {}
             }
         }
         if show && !self.quitting {
+            // CPUI waits for a frame before showing a hidden window, but skips
+            // frames while minimized. Restore first after a taskbar close.
+            if !self.hwnd.is_null() && app.is_window_minimized(Window::MAIN) {
+                // SAFETY: Desktop owns one main window on this thread until quit.
+                unsafe { ShowWindow(self.hwnd, SW_RESTORE) };
+            }
             app.focus_window(Window::MAIN);
         }
         service.visibility(
@@ -361,7 +409,7 @@ fn run(smoke: bool) -> Result<()> {
         .min_size(530, 500)
         .locale(cpui::Locale::zh_cn())
         .themes(light, dark);
-    let status = smoke.then(|| Arc::new(AtomicU8::new(0)));
+    let status = smoke.then(|| Rc::new(Cell::new(TrayCheck::Close)));
     let desktop = Desktop {
         dir,
         state,
@@ -370,6 +418,7 @@ fn run(smoke: bool) -> Result<()> {
         view: ui::UiState::default(),
         worker: None,
         tray: None,
+        hwnd: std::ptr::null_mut(),
         icons: None,
         clicks: None,
         waker: None,
@@ -379,7 +428,7 @@ fn run(smoke: bool) -> Result<()> {
     };
     cpui::run(options, desktop).map_err(|e| anyhow::anyhow!("无法启动窗口。{e}"))?;
     if let Some(stage) = status {
-        ensure!(stage.load(Ordering::Relaxed) == 4, "托盘回归未通过");
+        ensure!(stage.get() == TrayCheck::Passed, "托盘回归未通过");
     }
     Ok(())
 }
