@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/roxi-fox.png" alt="Roxi 小狐狸" width="104" height="104">
+  <img src="assets/roxi-fox-256.png" alt="Roxi 小狐狸" width="104" height="104">
 </p>
 
 <h1 align="center">Roxi</h1>
