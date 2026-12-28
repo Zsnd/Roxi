@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 
 	"github.com/klauspost/compress/zstd"
+	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/rules/provider"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 // CMFA disables the upstream safe-path check. Keep the controller restricted
@@ -31,7 +33,7 @@ func validProviders(providers map[string]map[string]any, home string) bool {
 		if kind == P.IPCIDR {
 			expected = "ipcidr"
 		}
-		if rp["type"] != "file" || rp["format"] != "mrs" || rp["behavior"] != expected ||
+		if len(rp) != 4 || rp["type"] != "file" || rp["format"] != "mrs" || rp["behavior"] != expected ||
 			filepath.Dir(dir) != filepath.Join(home, "rules") || path != filepath.Join(dir, name+".mrs") ||
 			snapshot != "" && snapshot != dir {
 			return false
@@ -63,15 +65,19 @@ func validateRules(dir string) (ok bool) {
 	if !filepath.IsAbs(dir) {
 		return false
 	}
+	domains := make(map[string]func(string) bool)
 	for name, behavior := range ruleFiles {
-		if !validRuleFile(filepath.Join(dir, name+".mrs"), behavior) {
+		if !validRuleFile(filepath.Join(dir, name+".mrs"), behavior, name, domains) {
 			return false
 		}
 	}
-	return true
+	return tunnel.ValidateRoxiDomains(func(name, host string) bool {
+		match := domains[name]
+		return match != nil && match(host)
+	})
 }
 
-func validRuleFile(path string, behavior P.RuleBehavior) bool {
+func validRuleFile(path string, behavior P.RuleBehavior, name string, domains map[string]func(string) bool) bool {
 	const compressed = 8 << 20
 	const expanded = 32 << 20
 	file, err := os.Open(path)
@@ -119,7 +125,14 @@ func validRuleFile(path string, behavior P.RuleBehavior) bool {
 		if !skip(8, false) || !skip(8, false) || !skip(1, false) || len(data) != 0 {
 			return false
 		}
-		return provider.NewDomainStrategy().FromMrs(bytes.NewReader(body), int(count)) == nil
+		strategy := provider.NewDomainStrategy()
+		if strategy.FromMrs(bytes.NewReader(body), int(count)) != nil {
+			return false
+		}
+		domains[name] = func(host string) bool {
+			return strategy.Match(&C.Metadata{Host: host, NetWork: C.TCP, DstPort: 443}, C.RuleMatchHelper{})
+		}
+		return true
 	}
 	if !skip(32, false) || len(data) != 0 {
 		return false

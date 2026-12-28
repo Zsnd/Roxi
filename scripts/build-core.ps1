@@ -50,6 +50,16 @@ foreach ($file in $overlay.Keys) {
 }
 Push-Location -LiteralPath $tree
 try {
+    # prepare-core verifies these files first. A standalone core build may
+    # target an empty directory and must not inherit another tree's fixtures.
+    $env:ROXI_TEST_RULES = $null
+    $rules = 'google', 'cn-domain', 'microsoft-cn', 'apple-cn', 'gfw', 'openai', 'github', 'cn-ip'
+    $missing = @($rules | Where-Object { !(Test-Path -LiteralPath "$dest/$_.mrs" -PathType Leaf) })
+    if ($missing.Count -eq 0) {
+        $env:ROXI_TEST_RULES = $dest
+    } else {
+        Write-Warning 'No complete rule snapshot in the core destination. Skipping the bundled MRS integration test.'
+    }
     & $go test -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel/statistic
     if ($LASTEXITCODE -ne 0) { throw 'Mihomo accounting tests failed' }
     & $go test -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route -run '^TestRoxi'

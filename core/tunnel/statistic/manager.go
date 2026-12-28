@@ -38,6 +38,7 @@ type counters struct {
 type Manager struct {
 	connections xsync.Map[string, Tracker]
 	stats       atomic.Pointer[counters]
+	recent      roxiHistory
 	pid         int32
 	memory      atomic.Uint64
 }
@@ -55,7 +56,9 @@ func (m *Manager) Join(c Tracker) {
 }
 
 func (m *Manager) Leave(c Tracker) {
-	m.connections.Delete(c.ID())
+	if current, ok := m.connections.LoadAndDelete(c.ID()); ok {
+		m.recent.record(current.Info(), "")
+	}
 }
 
 func (m *Manager) Get(id string) (c Tracker) {
@@ -148,6 +151,7 @@ func (m *Manager) updateMemory() {
 
 func (m *Manager) ResetStatistic() {
 	m.stats.Store(new(counters))
+	m.recent.reset()
 }
 
 func (m *Manager) handle() {

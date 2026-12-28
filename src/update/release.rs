@@ -24,6 +24,7 @@ pub(super) struct Release {
     archive: String,
     size: u64,
     checksum_size: u64,
+    signature_size: u64,
     digest: Option<String>,
 }
 
@@ -82,6 +83,7 @@ pub(super) fn parse(metadata: &Value, current: &str) -> Result<Option<Release>> 
     let archive = format!("Roxi-{version}-windows-x64.zip");
     let (entry, size) = asset(&archive, LIMIT)?;
     let (_, checksum_size) = asset(&format!("{archive}.sha256"), 1024)?;
+    let (_, signature_size) = asset(&format!("{archive}.sig"), 1024)?;
     let digest = if entry["digest"].is_null() {
         None
     } else {
@@ -98,6 +100,7 @@ pub(super) fn parse(metadata: &Value, current: &str) -> Result<Option<Release>> 
         archive,
         size,
         checksum_size,
+        signature_size,
         digest,
     }))
 }
@@ -130,6 +133,17 @@ impl Release {
         let raw = small_body(checksum, self.checksum_size)?;
         ensure!(raw.len() as u64 == self.checksum_size, "校验文件长度无效");
         let expected = self.checksum(&raw)?;
+        // Verify the publisher before requesting or executing the archive.
+        let signature = client
+            .get(format!("{url}.sig"))
+            .send()?
+            .error_for_status()?;
+        let bytes = small_body(signature, self.signature_size)?;
+        ensure!(
+            bytes.len() as u64 == self.signature_size,
+            "签名文件长度无效"
+        );
+        super::signature::verify(&self.version, self.size, &expected, &bytes)?;
         let response = client
             .get(url)
             .timeout(Duration::from_secs(240))

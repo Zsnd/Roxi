@@ -45,6 +45,8 @@ var service struct {
 	server   *http.Server
 	listener net.Listener
 	pools    [2]*fakeip.Pool
+	home     string
+	dns      *mobileDNS
 }
 var hooks struct {
 	sync.RWMutex
@@ -305,7 +307,15 @@ func start(payload, home string, fd int, app callbacks) (code int) {
 	cfg.DNS.FakeIPPool, cfg.DNS.FakeIPPool6 = next[0], next[1]
 	service.pools = next
 	tunnel.SetRoxiDirectIPv4Only(raw.directIPv4Only)
+	// No TUN traffic may observe an intermediate resolver during setup.
+	tun := cfg.General.Tun
+	cfg.General.Tun.Enable = false
 	executor.ApplyConfig(cfg, true)
+	service.home = home
+	service.dns = attachDNS(cfg.DNS, len(raw.Rule) > 0 && raw.Rule[len(raw.Rule)-1] == "MATCH,DIRECT")
+	if tun.Enable {
+		listener.ReCreateTun(tun, tunnel.Tunnel)
+	}
 	if fd >= 0 && !listener.GetTunConf().Enable {
 		return 4
 	}
@@ -360,6 +370,8 @@ func stopLocked() {
 	_ = service.listener.Close()
 	service.listener = nil
 	service.server = nil
+	service.home = ""
+	service.dns = nil
 	tunnel.OnSuspend()
 	hooks.Lock()
 	app := hooks.app

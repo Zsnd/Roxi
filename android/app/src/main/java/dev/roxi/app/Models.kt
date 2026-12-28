@@ -9,7 +9,7 @@ enum class Mode(val title:String){ RULE("按规则"), GLOBAL("全局代理"), DI
 enum class Status { STOPPED, STARTING, RUNNING, STOPPING }
 enum class NodeHealth(val label:String) {
     CHECKING("正在验证"), AVAILABLE("已连接"), UNREACHABLE("节点不可用"),
-    NO_NETWORK("等待网络"), DIRECT("直连中")
+    NO_NETWORK("等待网络"), DIRECT("直连中"), UNCHECKED("未检测")
 }
 internal fun initialHealth(online:Boolean,mode:Mode)=when {
     !online->NodeHealth.NO_NETWORK
@@ -24,7 +24,9 @@ data class Rule(val value:String, val proxy:Boolean, val isApp:Boolean=false,val
 data class AppItem(val name:String,val pkg:String)
 data class Bytes(val up:Long=0,val down:Long=0)
 data class Totals(val proxy:Bytes=Bytes(),val direct:Bytes=Bytes(),val other:Bytes=Bytes())
-data class Flow(val id:String,val target:String,val app:String,val network:String,val exit:String,val rule:String,val up:Long,val down:Long,val active:Boolean)
+data class Flow(val id:String,val target:String,val app:String,val network:String,val exit:String,val rule:String,val up:Long,val down:Long,
+                val active:Boolean,val durationMs:Long=-1,val failure:String="",val epoch:Long=0,
+                val attempts:Int=1,val ruleType:String="",val dialEpoch:Long=0)
 data class UiState(
     val node: Node?=null, val mode:Mode=Mode.RULE, val status:Status=Status.STOPPED,
     val rules:List<Rule> = emptyList(), val apps:List<AppItem> = emptyList(),val appsLoaded:Boolean=false,
@@ -33,7 +35,9 @@ data class UiState(
     val latency:String="—",val exitDelay:String="—", val testing:Boolean=false,
     val version:String="内置",val updating:Boolean=false,
     val draft:Node?=null,val message:String="",val saved:Int=0,
-    val health:NodeHealth=NodeHealth.CHECKING,val ruleResult:RuleResult?=null
+    val health:NodeHealth=NodeHealth.CHECKING,val ruleResult:RuleResult?=null,
+    val probes:Boolean=true,val recover:Boolean=false,val events:List<TimelineItem> = emptyList(),
+    val diagnosis:Diagnosis=Diagnosis(),val preview:Preview?=null,val ruleStatus:String=""
 )
 data class RuleResult(val edit:Cmd.EditRule,val saved:Boolean)
 sealed interface Cmd {
@@ -49,6 +53,10 @@ sealed interface Cmd {
     class EditRule(val original:Rule?,val replacement:Rule?):Cmd
     data object Update:Cmd
     data object Test:Cmd
+    data class Probes(val enabled:Boolean):Cmd
+    data class Recover(val enabled:Boolean):Cmd
+    data class PreviewDomain(val host:String):Cmd
+    data object ClearEvents:Cmd
     data object Apps:Cmd
     data object Dismiss:Cmd
     data object ClearFlows:Cmd

@@ -104,6 +104,23 @@ fn verify_pair(parent: &Identity, child: &Identity) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn verify_guard_parent(parent: HANDLE) -> Result<()> {
+    let owner = identity(parent)?;
+    // SAFETY: this is the current process pseudo-handle, borrowed only for the query.
+    let helper = identity(unsafe { GetCurrentProcess() })?;
+    verify_guard_pair(&owner, &helper)
+}
+
+fn verify_guard_pair(owner: &Identity, helper: &Identity) -> Result<()> {
+    ensure!(
+        owner.sid == helper.sid
+            && owner.image == helper.image
+            && owner.elevation == helper.elevation,
+        "代理恢复进程与主程序的用户、权限或程序路径不一致"
+    );
+    Ok(())
+}
+
 const ELEVATED: &str = "--elevated";
 const ELEVATED_STARTUP: &str = "--elevated-startup";
 const ELEVATED_MANUAL: &str = "--elevated-manual";
@@ -279,6 +296,25 @@ pub fn acknowledge_admin() -> Result<Option<bool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_requires_same_user_image_and_privilege_level() {
+        let parent = Identity {
+            sid: vec![1, 2, 3],
+            image: "Roxi.exe".into(),
+            elevation: TokenElevationTypeLimited,
+        };
+        let mut child = parent.clone();
+        verify_guard_pair(&parent, &child).unwrap();
+        child.sid.push(4);
+        assert!(verify_guard_pair(&parent, &child).is_err());
+        child = parent.clone();
+        child.image = "other.exe".into();
+        assert!(verify_guard_pair(&parent, &child).is_err());
+        child = parent.clone();
+        child.elevation = TokenElevationTypeFull;
+        assert!(verify_guard_pair(&parent, &child).is_err());
+    }
 
     #[test]
     fn restart_checks_both_tokens_and_image() {

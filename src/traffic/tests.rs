@@ -1,5 +1,66 @@
 use super::*;
 const SECOND: Duration = Duration::from_secs(1);
+
+#[test]
+fn completed_record_wins_and_only_consecutive_identical_failures_merge() {
+    let mut tracker = Tracker::default();
+    let mut rows = Vec::new();
+    let row = |id: &str, failure| Connection {
+        id: id.to_string(),
+        host: "demo.invalid".into(),
+        duration_ms: Some(17),
+        failure,
+        ..Default::default()
+    };
+    let timeout = Some("连接超时");
+    let stale = Connection {
+        duration_ms: None,
+        ..row("done", None)
+    };
+    tracker.observe(
+        counts(0, 0),
+        counts(0, 0),
+        vec![
+            stale,
+            row("f2", timeout),
+            row("f1", timeout),
+            row("done", None),
+            row("f0", timeout),
+        ],
+        &mut rows,
+    );
+    assert_eq!(rows.len(), 3);
+    assert!(!rows[1].active && rows[1].duration_ms == Some(17));
+    let other = Connection {
+        process: "Other".into(),
+        ..row("different", timeout)
+    };
+    tracker.observe(
+        counts(0, 0),
+        counts(0, 0),
+        vec![other, row("f3", timeout)],
+        &mut rows,
+    );
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[1].failure_count, 3);
+    assert_eq!(rows[1].id, "f3");
+    tracker.configuration_changed();
+    let again = Connection {
+        process: "Other".into(),
+        ..row("changed", timeout)
+    };
+    tracker.observe(counts(0, 0), counts(0, 0), vec![again], &mut rows);
+    assert_eq!(rows.len(), 5);
+    assert_ne!(rows[0].config_epoch, rows[1].config_epoch);
+    let late = Connection {
+        process: "Other".into(),
+        dial_epoch: 1,
+        ..row("late", timeout)
+    };
+    tracker.observe(counts(0, 0), counts(0, 0), vec![late], &mut rows);
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0].config_epoch, rows[1].config_epoch);
+}
 fn counts(proxy: u64, direct: u64) -> Split {
     Split::new(proxy + direct, proxy, direct).unwrap()
 }

@@ -116,7 +116,7 @@ pub fn diagnostics(state: &Snapshot) -> String {
     } else {
         "可写"
     };
-    format!(
+    let mut report = format!(
         "Roxi v{} · Windows x64 · {admin}\r\n\
          连接　{status} · {} · {}\r\n\
          网络　{network} · {repair}\r\n\
@@ -130,5 +130,28 @@ pub fn diagnostics(state: &Snapshot) -> String {
         state.settings.policy.label(),
         revision(&state.rules_version),
         last.map_or("无", Issue::label),
-    )
+    );
+    if let Some(stack) = state.ipv4_only {
+        report.push_str(if stack {
+            "\r\n直连　只尝试 IPv4"
+        } else {
+            "\r\n直连　未限制地址族"
+        });
+    }
+    if let Some(result) = &state.connectivity {
+        report.push_str("\r\n");
+        report.push_str(&result.summary().replace('\n', "\r\n"));
+    }
+    if let Some((first, _)) = state.timeline.front() {
+        use std::fmt::Write;
+        report.push_str("\r\n近期事件（相对时间）");
+        for (at, event) in &state.timeline {
+            let _ = write!(
+                report,
+                "\r\n+{} 秒　{event}",
+                at.saturating_duration_since(*first).as_secs()
+            );
+        }
+    }
+    report
 }

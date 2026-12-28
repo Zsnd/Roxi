@@ -245,6 +245,7 @@ struct Worker {
     probe: Option<JoinHandle<Result<()>>>,
     ping: Option<JoinHandle<String>>,
     exit_test: Option<JoinHandle<Result<u16, engine::ExitTestError>>>,
+    diagnosis: Option<JoinHandle<Connectivity>>,
 }
 
 impl Worker {
@@ -291,6 +292,7 @@ impl Worker {
             probe: None,
             ping: None,
             exit_test: None,
+            diagnosis: None,
         }
     }
     fn emit(&self, event: Event) {
@@ -299,6 +301,17 @@ impl Worker {
         }
     }
     fn publish(&mut self) {
+        if self.s.connected != self.session.is_some() {
+            self.s.record(if self.session.is_some() {
+                "网络接管已建立"
+            } else {
+                "网络接管已停止"
+            });
+            self.s.route_preview = None;
+            if self.session.is_none() {
+                self.s.ipv4_only = None
+            }
+        }
         self.s.connected = self.session.is_some();
         self.s.adaptive_active = self.s.connected && self.learning.lab.active();
         self.s.assessments = self.learning.lab.views(Instant::now());
@@ -413,6 +426,7 @@ impl Worker {
     }
 
     fn network_changed(&mut self, now: Instant, net: String) {
+        self.s.record("网络变化，重新检查连接");
         if let Err(e) = self.clear_learning() {
             self.fail(e.to_string());
         }
@@ -425,6 +439,13 @@ impl Worker {
     }
 
     fn finish_probe(&mut self, now: Instant, connected: bool) {
+        if connected == self.s.node_unhealthy {
+            self.s.record(if connected {
+                "HY2 认证恢复"
+            } else {
+                "HY2 认证未通过"
+            });
+        }
         let settling = std::mem::take(&mut self.settling);
         self.s.node_unhealthy = !connected && self.s.settings.policy != Policy::Direct;
         if connected {
@@ -447,6 +468,10 @@ impl Worker {
     }
 
     fn clear_probes(&mut self) {
+        // Invalidate the result but keep the handle until the last request
+        // finishes. A network event can arrive while the core remains alive.
+        self.s.connectivity = None;
+        self.s.diagnosing = false;
         self.settling = false;
         self.probe = None;
         self.ping = None;
@@ -489,6 +514,7 @@ impl Worker {
             let result = session.release();
             if result.is_ok() || !session.core.alive() {
                 self.session = None;
+                self.diagnosis = None;
                 self.s.node_unhealthy = false;
                 self.tracker = Tracker::default();
                 self.s.traffic.stop_rates();
@@ -699,6 +725,20 @@ impl Worker {
                 self.start_ping();
                 self.start_exit_test();
             }
+            Action::Diagnose => {
+                ensure!(
+                    self.s.settings.policy != Policy::Direct,
+                    "全部直连模式下不测试代理"
+                );
+                let session = self.session.as_ref().context("请先连接代理")?;
+                if self.diagnosis.is_none() {
+                    self.diagnosis = Some(thread::spawn(session.core.prepare_diagnosis()?));
+                    self.s.diagnosing = true;
+                    self.s.connectivity = None;
+                } else if !self.s.diagnosing {
+                    bail!("上一次检测正在结束，请稍后重试");
+                }
+            }
             Action::Save(value) => {
                 let next = value.normalized()?;
                 let switching = self.session.is_some() && self.s.settings.capture != next.capture;
@@ -736,7 +776,34 @@ impl Worker {
                     return self.finish_elevation(false, platform::launch_admin(None));
                 }
             }
-            Action::Clear => self.s.recent.clear(),
+            Action::PreviewRoute(host) => {
+                self.s.route_preview = None;
+                ensure!(
+                    self.s.settings.policy == Policy::Rule,
+                    "请先切换到按规则模式"
+                );
+                let core = &self.session.as_ref().context("请先连接以加载规则")?.core;
+                let input = Rule {
+                    value: host.clone(),
+                    ..Default::default()
+                }
+                .normalized()?;
+                ensure!(input.kind == RuleKind::Domain, "只支持精确域名");
+                let result = core
+                    .preview_route(&input.value)
+                    .context("无法预演，请检查域名和内核版本")?;
+                self.s.route_preview = Some((host, result));
+            }
+            Action::Clear => {
+                if let Some(session) = &self.session {
+                    let stats = session
+                        .core
+                        .stats()
+                        .context("暂时无法清空连接记录，请重试")?;
+                    self.observe_traffic(stats);
+                }
+                self.s.recent.clear();
+            }
             Action::Update => self.start_update(true),
             Action::CheckApp => self.check_app()?,
             Action::UpdateApp(version) => self.install_app(version)?,
@@ -835,9 +902,10 @@ impl Worker {
         // the address family with the very snapshot used as our baseline.
         let (network, ipv4_only) = platform::network_state();
         self.network = network;
-        if let Some(session) = &mut self.session {
-            session.core.sync_direct_stack(ipv4_only);
-        }
+        self.s.ipv4_only = self
+            .session
+            .as_mut()
+            .and_then(|session| session.core.sync_direct_stack(ipv4_only));
         self.next_network = now + SECOND * 5;
         self.next_probe = now + SECOND * 90;
         self.retries = 0;
@@ -847,6 +915,7 @@ impl Worker {
     }
 
     fn change(&mut self, mut next: Settings, epoch: u64, confirmed: bool) -> Result<()> {
+        self.s.route_preview = None;
         let old = self.s.settings.clone();
         let running = self.session.is_some();
         ensure!(
@@ -865,6 +934,9 @@ impl Worker {
         let switching = running && old.capture != next.capture;
         let refresh = running
             && (old.server != next.server || old.policy != next.policy || old.rules != next.rules);
+        if !switching && running && (old.server != next.server || old.policy != next.policy) {
+            self.ensure_diagnosis_idle()?;
+        }
         let check = running
             && (switching
                 || old.server != next.server
@@ -908,6 +980,7 @@ impl Worker {
                 self.reset_stats();
             } else if refresh {
                 self.clear_learning()?;
+                self.traffic_boundary();
                 changed_live = true;
                 self.session.as_mut().unwrap().reload(&next)?;
             } else if old.adaptive != next.adaptive {
@@ -949,6 +1022,7 @@ impl Worker {
                         Ok(())
                     })
                 } else {
+                    self.traffic_boundary();
                     self.session.as_mut().unwrap().reload(&old)
                 };
                 if let Err(restore) = restored {
@@ -999,6 +1073,7 @@ impl Worker {
             return;
         }
         self.manual_update = manual;
+        self.s.record("开始检查规则");
         self.s.updating = true;
         let dir = self.dir.clone();
         let port = self
@@ -1011,17 +1086,21 @@ impl Worker {
     }
 
     fn load_rules(&mut self) -> bool {
+        self.s.route_preview = None;
         if self.s.pending_rules()
             && let Err(error) = self.clear_learning()
         {
             self.fail(error.to_string());
             return false;
         }
-        if let Some(session) = &mut self.session
-            && self.s.settings.policy == Policy::Rule
+        if self.s.settings.policy == Policy::Rule
             && self.s.pending_rules()
+            && self.session.is_some()
         {
+            self.traffic_boundary();
+            let session = self.session.as_mut().unwrap();
             if let Err(error) = session.reload(&self.s.settings) {
+                self.s.record("规则加载失败，保留旧版");
                 self.next_update = self.next_update.min(SystemTime::now() + RETRY_RULES);
                 self.s.update_status = format!("加载失败 · {error}");
                 self.s.update_issue = Some(UpdateIssue::Load);
@@ -1064,6 +1143,11 @@ impl Worker {
                     "已是最新"
                 };
                 if self.load_rules() {
+                    self.s.record(if changed {
+                        "规则更新完成"
+                    } else {
+                        "规则版本未变"
+                    });
                     self.s.update_status = format!("{label} · {}", clock());
                     if manual {
                         self.s.update_feedback = Some((Instant::now() + SECOND * 3, label));
@@ -1072,6 +1156,7 @@ impl Worker {
             }
             Err(e) => {
                 let now = SystemTime::now();
+                self.s.record("下载或校验规则失败");
                 self.next_update = rule_check_due(now, None, Some(now));
                 self.s.update_issue = Some(UpdateIssue::Download);
                 self.s.update_status = format!("更新失败 · {e}");
@@ -1091,6 +1176,15 @@ impl Worker {
     }
 
     fn poll(&mut self, allow_updates: bool) -> Option<Interruption> {
+        if self.diagnosis.as_ref().is_some_and(JoinHandle::is_finished) {
+            let result = self.diagnosis.take().and_then(|j| j.join().ok());
+            if self.s.diagnosing {
+                self.s.connectivity = result;
+                self.s.record("完成分阶段网络检测");
+            }
+            self.s.diagnosing = false;
+            self.publish();
+        }
         if self.s.monthly.roll(crate::traffic::calendar_month()) {
             self.publish();
         }
@@ -1143,6 +1237,7 @@ impl Worker {
         }
         let session = self.session.as_mut()?;
         if !session.core.alive() {
+            self.s.record("网络内核意外退出");
             let outcome = self
                 .disconnect()
                 .err()
@@ -1151,8 +1246,9 @@ impl Worker {
             self.publish();
             return Some(Interruption::Core);
         }
-        if resumed || now >= self.next_network {
+        if session.network_check_due(now, resumed || now >= self.next_network) {
             if let Err(e) = session.check_ownership() {
+                self.s.record("网络接管归属异常");
                 let message = match self.disconnect() {
                     Ok(()) => e.to_string(),
                     Err(cleanup) => format!("{e}。{cleanup}"),
@@ -1163,7 +1259,7 @@ impl Worker {
             }
             self.next_network = now + SECOND * 5;
             let (net, ipv4_only) = platform::network_state();
-            session.core.sync_direct_stack(ipv4_only);
+            self.s.ipv4_only = session.core.sync_direct_stack(ipv4_only);
             if resumed || net != self.network {
                 self.network_changed(now, net);
                 self.session.as_ref()?;
@@ -1191,6 +1287,25 @@ impl Worker {
         }
         self.tick_learning(now);
         None
+    }
+
+    fn ensure_diagnosis_idle(&self) -> Result<()> {
+        // In-place reconfiguration reuses the controller and its token.
+        // Never let a pending DNS probe use a newly selected system resolver.
+        ensure!(
+            self.diagnosis.as_ref().is_none_or(JoinHandle::is_finished),
+            "请等待网络检测结束后再切换节点或分流模式，也可以先停止代理"
+        );
+        Ok(())
+    }
+
+    fn traffic_boundary(&mut self) {
+        if let Some(session) = &self.session
+            && let Ok(stats) = session.core.final_stats()
+        {
+            self.observe_traffic(stats);
+        }
+        self.tracker.configuration_changed();
     }
 
     fn observe_traffic(&mut self, (up, down, items): Stats) {

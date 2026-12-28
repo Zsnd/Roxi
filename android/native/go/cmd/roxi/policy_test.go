@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/tunnel"
 )
@@ -121,5 +122,44 @@ func TestAndroidPolicy(t *testing.T) {
 		if payload != test.payload || exit != test.exit {
 			t.Errorf("%s: got %s via %s, want %s via %s", test.host, payload, exit, test.payload, test.exit)
 		}
+	}
+	controller, outbound, pools := service.server, tunnel.Proxies()["HY2"], service.pools
+	mapper, previousDNS := resolver.DefaultHostMapper, service.dns.current.Load()
+	if updateDNS(`["198.18.0.2"]`) || updateDNS(`["example.test"]`) || service.dns.current.Load() != previousDNS {
+		t.Fatal("invalid DNS replaced active resolvers")
+	}
+	if !updateDNS(`["192.0.2.23","2001:db8::53"]`) || service.dns.current.Load() == previousDNS {
+		t.Fatal("physical DNS not replaced")
+	}
+	for i, r := range service.dns.current.Load() {
+		if r == previousDNS[i] || !r.Invalid() {
+			t.Fatal("resolver slot not replaced", i)
+		}
+	}
+	next, err := json.Marshal(map[string]any{"rule-providers": providers, "rules": fields["rules"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := strings.Replace(string(next), "DOMAIN,manual.googleapis.cn,DIRECT", "DOMAIN,manual.googleapis.cn,MISSING", 1)
+	if updateRules(bad) {
+		t.Fatal("unknown outbound accepted")
+	}
+	if updateRules(strings.Replace(string(next), "RULE-SET,google,HY2", "RULE-SET,google,DIRECT", 1)) {
+		t.Fatal("invalid Google exit accepted")
+	}
+	if p, ok := tunnel.PreviewRoxiDomain("manual.googleapis.cn"); !ok || p.Exit != "DIRECT" || len(p.Matches) < 2 {
+		t.Fatalf("failed candidate damaged active rules: %+v", p)
+	}
+	if !updateRules(strings.Replace(string(next), "DOMAIN,manual.googleapis.cn,DIRECT", "DOMAIN,other.googleapis.cn,DIRECT", 1)) {
+		t.Fatal("rule hot update failed")
+	}
+	if p, ok := tunnel.PreviewRoxiDomain("manual.googleapis.cn"); !ok || p.Exit != "HY2" || p.Matches[0] != "RULE-SET,google,HY2" {
+		t.Fatalf("old rules still active: %+v", p)
+	}
+	if p, ok := tunnel.PreviewRoxiDomain("other.googleapis.cn"); !ok || p.Exit != "DIRECT" {
+		t.Fatalf("new manual rules not active: %+v", p)
+	}
+	if controller != service.server || outbound != tunnel.Proxies()["HY2"] || pools != service.pools || mapper != resolver.DefaultHostMapper {
+		t.Fatal("hot update replaced the controller, proxy or fake IP state")
 	}
 }

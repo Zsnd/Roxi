@@ -23,9 +23,44 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.DatagramSocket
 
 data class Uplink(val network:Network?,val dns:List<String>,val scope:String,val epoch:String="offline",
-                  val directIpv4Only:Boolean=false)
+                  val directIpv4Only:Boolean=false,val path:String=scope)
+
+internal enum class LinkChange { NONE, DNS, NETWORK }
+internal fun Uplink.changeTo(next:Uplink):LinkChange=when {
+    this==next->LinkChange.NONE
+    network==next.network && epoch==next.epoch && path==next.path && directIpv4Only==next.directIpv4Only &&
+        dns!=next.dns->LinkChange.DNS
+    else->LinkChange.NETWORK
+}
+
+internal fun ipv4Evidence(hasV4:Boolean,v6Route:Boolean,v6Source:Boolean,confirmed:Boolean,
+                          probe:(Boolean)->Boolean?):Boolean {
+    if(!hasV4 || (v6Route && v6Source))return false
+    if(confirmed && !v6Route && !v6Source)return true
+    // With conflicting link data, only narrow direct traffic if both checks agree.
+    return probe(false)==true && probe(true)==false
+}
+
+// UDP connect only performs a local route lookup. No application packet is sent.
+private fun VpnService.routeAvailable(six:Boolean):Boolean?=runCatching {
+    DatagramSocket(null).use { socket->
+        if(!protect(socket))return null
+        val ip=InetAddress.getByName(if(six)"2606:4700:4700::1111" else "1.1.1.1")
+        try {
+            socket.connect(InetSocketAddress(ip,53))
+            val local=socket.localAddress
+            !local.isAnyLocalAddress && !local.isLoopbackAddress && !local.isLinkLocalAddress &&
+                (if(six)local is Inet6Address else local is Inet4Address)
+        }catch(e:java.net.SocketException){
+            val errno=(e.cause as? android.system.ErrnoException)?.errno
+            if(errno==OsConstants.ENETUNREACH || errno==OsConstants.EAFNOSUPPORT ||
+                errno==OsConstants.EADDRNOTAVAIL)false else null
+        }
+    }
+}.getOrNull()
 
 // Use the routes and preferred source addresses of a single physical network.
 // Missing information must not suppress IPv6 on an IPv6-only or changing link.
@@ -59,7 +94,7 @@ internal fun <T:Any> confirmedUplink(count:Int,selected:T,active:T?,preferred:T?
     count==1 || selected==active || selected==preferred
 
 @Suppress("DEPRECATION")
-fun Context.uplink(preferred:Network?=null):Uplink {
+fun Context.uplink(preferred:Network?=null,service:VpnService?=null):Uplink {
     val cm=getSystemService(ConnectivityManager::class.java)
     val active=cm.activeNetwork
     val candidates=cm.allNetworks.mapNotNull {net->
@@ -78,9 +113,11 @@ fun Context.uplink(preferred:Network?=null):Uplink {
     val dns=link?.dnsServers.orEmpty().mapNotNull{it.hostAddress}
     val defaults=link?.routes.orEmpty().filter{it.isDefaultRoute}
     val gateway=defaults.mapNotNull{it.gateway?.hostAddress}.sorted()
-    val ipv4Only=confirmedUplink(candidates.size,n,active,preferred) &&
-        directIpv4Only(defaults.map{it.destination.address},
-            link?.linkAddresses.orEmpty().filter{it.preferred()}.map{it.address})
+    val routes=defaults.map{it.destination.address}
+    val sources=link?.linkAddresses.orEmpty().filter{it.preferred()}.map{it.address}
+    val ipv4Only=ipv4Evidence(directIpv4Only(routes,sources),routes.any{it is Inet6Address},
+        sources.any{it is Inet6Address && (it.address[0].toInt() and 0xe0)==0x20},
+        confirmedUplink(candidates.size,n,active,preferred)){six->service?.routeAvailable(six)}
     val prefixes=link?.linkAddresses.orEmpty().map{
         val bits=it.prefixLength
         val prefix=it.address.address.mapIndexed{i,b->
@@ -89,8 +126,8 @@ fun Context.uplink(preferred:Network?=null):Uplink {
         prefix.joinToString(".")+"/"+bits
     }.distinct().sorted()
     val boot=runCatching {Settings.Global.getInt(contentResolver,Settings.Global.BOOT_COUNT)}.getOrNull()
-    return Uplink(n,dns,listOf(link?.interfaceName,gateway,prefixes,dns).joinToString("|"),
-        networkEpoch(n.networkHandle,boot),ipv4Only)
+    val path=listOf(link?.interfaceName,gateway,prefixes).joinToString("|")
+    return Uplink(n,dns,"$path|$dns",networkEpoch(n.networkHandle,boot),ipv4Only,path)
 }
 
 // Android permits datagram ping sockets without root. Explicitly bind to the
@@ -124,7 +161,7 @@ class Tunnel:VpnService(){
     private val cm by lazy { getSystemService(ConnectivityManager::class.java) }
     private var callback:ConnectivityManager.NetworkCallback?=null
     @Volatile private var bestPhysical:Network?=null
-    internal fun physicalUplink()=app.uplink(bestPhysical)
+    internal fun physicalUplink()=app.uplink(bestPhysical,this)
     private var tun:ParcelFileDescriptor?=null
     private val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     private val launch by lazy {PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),flags)}
@@ -139,7 +176,7 @@ class Tunnel:VpnService(){
 
     fun attach(net:Network?):Int {
         check(!ending)
-        val device=tun?:Builder().setSession("Roxi").setConfigureIntent(launch).setMtu(1500)
+        val device=tun?:Builder().setSession("Roxi").setConfigureIntent(launch).setMtu(Policy.TUN_MTU).setMetered(false)
             .addAddress("198.18.0.1",30).addAddress("fdfe:dcba:9876::1",126)
             .addRoute("0.0.0.0",0).addRoute("::",0)
             .addDnsServer("198.18.0.2").addDnsServer("fdfe:dcba:9876::2")
@@ -149,8 +186,21 @@ class Tunnel:VpnService(){
     }
 
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
-        if(intent?.action=="dev.roxi.STOP"){end();return START_NOT_STICKY}
-        if(callback!=null || ending)return START_NOT_STICKY
+        if(intent?.action=="dev.roxi.STOP"){end(manual=true);return START_NOT_STICKY}
+        val sticky=if(app.recovery.state.enabled)START_STICKY else START_NOT_STICKY
+        if(ending)return START_NOT_STICKY
+        if(callback!=null)return sticky
+        val restoring=intent==null || intent.action==Recovery.RESTORE
+        if(restoring){
+            if(!app.recovery.restore(System.currentTimeMillis(),{onlyPhysicalNetworks()},{prepare(this)==null})){
+                app.record(Event.RESTORE_FAILED)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }else if(intent?.action!=Recovery.START){
+            stopSelf()
+            return START_NOT_STICKY
+        }
         try{
             val manager=getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("tunnel","VPN",NotificationManager.IMPORTANCE_LOW))
@@ -178,14 +228,16 @@ class Tunnel:VpnService(){
                 if(Build.VERSION.SDK_INT>=31)cm.registerBestMatchingNetworkCallback(request,it,Handler(mainLooper))
                 else cm.registerNetworkCallback(request,it)
             }
-            app.connect(this)
-        }catch(_:Exception){app.error("无法启动 VPN 服务");end()}
-        return START_NOT_STICKY
+            app.connect(this,restoring)
+        }catch(_:Exception){app.recovery.stop();app.error("无法启动 VPN 服务");end();return START_NOT_STICKY}
+        return sticky
     }
 
-    @Synchronized private fun end(){
-        if(ending)return
+    @Synchronized private fun end(manual:Boolean=false){
+        val alreadyEnding=ending
         ending=true
+        if(manual)app.recovery.stop()
+        if(alreadyEnding)return
         app.disconnect(this)
     }
     fun finish(){
@@ -197,6 +249,6 @@ class Tunnel:VpnService(){
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
-    override fun onRevoke()=end()
+    override fun onRevoke(){end(manual=true)}
     override fun onDestroy(){end();super.onDestroy()}
 }

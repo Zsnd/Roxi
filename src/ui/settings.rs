@@ -588,6 +588,35 @@ impl UiState {
                 }
             });
         });
+        if state.connected && state.settings.policy != Policy::Direct {
+            ui.card().rounded(14).p(CARD_PADDING).gap(8).children(|ui| {
+                ui.row().items_center().w_fill().gap(8).children(|ui| {
+                    ui.heading("网络检测");
+                    ui.spacer();
+                    if ui
+                        .button(if state.diagnosing {
+                            "检测中…"
+                        } else {
+                            "开始检测"
+                        })
+                        .outline()
+                        .disabled(state.diagnosing || state.busy)
+                        .clicked()
+                    {
+                        send(Action::Diagnose);
+                    }
+                });
+                ui.text("通过 HY2 检查 Google 和 Cloudflare。虚拟网卡模式同时检查内核 DNS。")
+                    .w_fill()
+                    .text_sm()
+                    .muted();
+                if let Some(report) = &state.connectivity {
+                    for line in report.summary().lines() {
+                        ui.text(line).text_sm().w_fill();
+                    }
+                }
+            });
+        }
         ui.row().w_fill().items_center().gap(10).children(|ui| {
             if state.recovery
                 && ui

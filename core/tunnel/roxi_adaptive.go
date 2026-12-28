@@ -116,6 +116,7 @@ var rx struct {
 }
 
 func resetRoxi() {
+	statistic.DefaultManager.AdvanceRoxiPolicy()
 	rx.Lock()
 	defer rx.Unlock()
 	rx.active.Store(false)
@@ -182,16 +183,20 @@ func splitRoxiTarget(key string) (string, uint16, bool) {
 }
 
 func validRoxiDomain(h string) bool {
-	if len(h) > 253 || !strings.Contains(h, ".") {
-		return false
-	}
-	if strings.Trim(h[strings.LastIndexByte(h, '.')+1:], "0123456789") == "" {
+	if !strings.Contains(h, ".") {
 		return false
 	}
 	for _, suffix := range []string{"localhost", "lan", "local", "arpa", "localdomain", "internal", "home", "onion", "invalid", "test", "example"} {
 		if h == suffix || strings.HasSuffix(h, "."+suffix) {
 			return false
 		}
+	}
+	return validRoxiLabelSequence(h)
+}
+
+func validRoxiLabelSequence(h string) bool {
+	if len(h) > 253 || strings.Trim(h[strings.LastIndexByte(h, '.')+1:], "0123456789") == "" {
+		return false
 	}
 	for _, label := range strings.Split(h, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {

@@ -124,9 +124,14 @@ pub struct Tracker {
     up: Split,
     down: Split,
     reset: bool,
+    config_epoch: u64,
 }
 
 impl Tracker {
+    pub fn configuration_changed(&mut self) {
+        self.config_epoch = self.config_epoch.wrapping_add(1);
+    }
+
     /// Return only bytes since the last successful sample, even if the
     /// display has not refreshed. A core reset restarts both directions.
     pub fn observe(
@@ -154,24 +159,61 @@ impl Tracker {
             }
             return delta;
         }
+        // A connection can close between the active snapshot and history
+        // drain. Its completed record contains the final counters and time.
+        let ended: HashSet<_> = items
+            .iter()
+            .filter(|item| item.duration_ms.is_some() || item.failure.is_some())
+            .map(|item| item.id.clone())
+            .collect();
         let mut current = HashSet::with_capacity(items.len());
         let mut rows = Vec::with_capacity(items.len() + RECENT_LIMIT);
+        let mut closed = Vec::new();
         for mut item in items {
+            item.config_epoch = self.config_epoch;
+            item.active = item.duration_ms.is_none() && item.failure.is_none();
+            if item.active && ended.contains(&item.id) {
+                continue;
+            }
             if current.insert(item.id.clone()) {
-                item.active = true;
-                rows.push(item);
+                if item.active {
+                    rows.push(item);
+                } else {
+                    closed.push(item);
+                }
             }
         }
-        rows.extend(
-            recent
-                .drain(..)
-                .filter(|item| !current.contains(&item.id))
-                .take(RECENT_LIMIT)
-                .map(|mut item| {
-                    item.active = false;
-                    item
-                }),
-        );
+        let limit = rows.len() + RECENT_LIMIT;
+        for mut item in closed
+            .into_iter()
+            .chain(recent.drain(..).filter(|item| !current.contains(&item.id)))
+        {
+            item.active = false;
+            if let Some(last) = rows.last_mut()
+                && !last.active
+                && item.failure.is_some()
+                && item.failure == last.failure
+                && item.config_epoch == last.config_epoch
+                && item.dial_epoch == last.dial_epoch
+                && item.host == last.host
+                && item.ip == last.ip
+                && item.port == last.port
+                && item.process == last.process
+                && item.network == last.network
+                && item.rule == last.rule
+                && item.chain == last.chain
+                && item.exit == last.exit
+            {
+                last.failure_count = last
+                    .failure_count
+                    .max(1)
+                    .saturating_add(item.failure_count.max(1));
+            } else if rows.len() < limit {
+                rows.push(item);
+            } else {
+                break;
+            }
+        }
         *recent = rows;
         delta
     }

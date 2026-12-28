@@ -7,7 +7,7 @@ resolver = "3"
 
 [package]
 name = "roxi"
-version = "1.0.6"
+version = "1.1.0"
 edition = "2024"
 publish = false
 description = "A Windows desktop client for Hysteria 2 with rule-based and adaptive routing"
@@ -20,6 +20,8 @@ path = "src/main.rs"
 [dependencies]
 roxi-routing = { path = "crates/roxi-routing" }
 anyhow = "1"
+base64 = "0.22"
+ring = "0.17"
 cpui = "=0.4.3"
 ipnet = "2"
 percent-encoding = "2"

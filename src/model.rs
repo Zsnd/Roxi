@@ -126,6 +126,11 @@ pub struct Connection {
     pub uploaded: u64,
     pub downloaded: u64,
     pub active: bool,
+    pub duration_ms: Option<u64>,
+    pub failure: Option<&'static str>,
+    pub failure_count: u32,
+    pub config_epoch: u64,
+    pub dial_epoch: u64,
 }
 
 pub fn adaptive_candidate(policy: Policy, c: &Connection) -> Option<roxi_routing::Target> {
@@ -175,6 +180,11 @@ impl AppUpdate {
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    pub diagnosing: bool,
+    pub connectivity: Option<Connectivity>,
+    pub timeline: std::collections::VecDeque<(std::time::Instant, &'static str)>,
+    pub route_preview: Option<(String, String)>,
+    pub ipv4_only: Option<bool>,
     pub app_update: AppUpdate,
     pub last_error: Option<crate::maintenance::Issue>,
     pub last_repair: Option<bool>,
@@ -210,7 +220,47 @@ pub struct Snapshot {
     pub update_feedback: Option<(std::time::Instant, &'static str)>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Connectivity {
+    pub authenticated: bool,
+    pub dns: Option<[Option<usize>; 2]>,
+    pub https: [Option<u16>; 2],
+}
+
+impl Connectivity {
+    pub fn summary(&self) -> String {
+        if !self.authenticated {
+            return "HY2 认证未通过，检查 UDP 网络、节点或证书。未继续测试出口。".into();
+        }
+        let count = |n: Option<usize>| n.map_or_else(|| "查询失败".into(), |n| format!("{n} 条"));
+        let dns = self.dns.map_or_else(
+            || "系统代理模式未接管 DNS".into(),
+            |[a, aaaa]| format!("内核 DNS · A {} · AAAA {}", count(a), count(aaaa)),
+        );
+        let label = |ms: Option<u16>| ms.map_or_else(|| "未通过".into(), |n| format!("{n} ms"));
+        format!(
+            "HY2 认证通过 · UDP 隧道可用\n{dns}\n出口 HTTPS · Google {} · Cloudflare {}",
+            label(self.https[0]),
+            label(self.https[1])
+        )
+    }
+}
+
 impl Snapshot {
+    pub fn record(&mut self, event: &'static str) {
+        if self
+            .timeline
+            .back()
+            .is_some_and(|(_, label)| *label == event)
+        {
+            return;
+        }
+        if self.timeline.len() == 32 {
+            self.timeline.pop_front();
+        }
+        self.timeline.push_back((std::time::Instant::now(), event));
+    }
+
     pub fn should_resume(&self, login: bool) -> bool {
         (!login || self.settings.autostart)
             && self.settings.was_running
@@ -244,6 +294,8 @@ pub enum Action {
     Save(Settings),
     SaveAndConnect(Settings),
     MeasureLatency,
+    PreviewRoute(String),
+    Diagnose,
     Clear,
     Update,
     CheckApp,

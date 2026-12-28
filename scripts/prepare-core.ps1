@@ -57,6 +57,20 @@ function Save-PlainFile([string]$Url, [string]$Digest, [string]$Name) {
     Save-Artifact $Url $Digest @(@{ Name = $Name; Sha256 = $Digest })
 }
 
+Save-Artifact 'https://www.wintun.net/builds/wintun-0.14.1.zip' '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51' @(
+    @{ Name = 'wintun.dll'; Member = 'wintun/bin/amd64/wintun.dll'; Sha256 = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce' },
+    @{ Name = 'Wintun-LICENSE.txt'; Member = 'wintun/LICENSE.txt'; Sha256 = '183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2' }
+)
+Save-PlainFile "$rules/geosite/google.mrs" 'bbe551351d6cc3e134d461dc50293f636a32c843b3324d2da30745e1eda661a3' 'google.mrs'
+Save-PlainFile "$rules/geosite/cn.mrs" '85e0713db039749e60644a20be14c02aef650b97178bde7a0625be16c324822e' 'cn-domain.mrs'
+Save-PlainFile "$rules/geosite/microsoft@cn.mrs" 'ba61438136448454859e2eda5e1c0500a2415e6f794c4b0cdc35d2353b0bc009' 'microsoft-cn.mrs'
+Save-PlainFile "$rules/geosite/apple-cn.mrs" 'ec2428b5d5b56b235631305d605b4007bf7532d67fe264391587826b89f0de19' 'apple-cn.mrs'
+Save-PlainFile "$rules/geosite/gfw.mrs" '67681102bc1d58a702289eea4ca7e5ca1e1b5b82d6a7098d3f292cd32bb26cea' 'gfw.mrs'
+Save-PlainFile "$rules/geosite/openai.mrs" 'a37e5622d1d596981aadb799b2b20e9eccce02779b7fadb23f6a3574c58be7aa' 'openai.mrs'
+Save-PlainFile "$rules/geosite/github.mrs" 'a0e1ab9018ff089483694748dba30d37a54954c855fe330d7e0965b77cb4a546' 'github.mrs'
+Save-PlainFile "$rules/geoip/cn.mrs" '4eb1cd9f0d95c3fafd0dedf9f4b8b8307b4c4a965d332ad72217f4ad2778c247' 'cn-ip.mrs'
+
+# Verify or repair the snapshot before the build runs the MRS routing tests.
 $coreFile = Join-Path $Destination 'mihomo.exe'
 $coreSource = Join-Path $Destination 'mihomo-source.tar.gz'
 $overlayDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'core'
@@ -73,18 +87,7 @@ if (!$ready) {
     if ($LASTEXITCODE -ne 0 -or !(Test-ArtifactHash $coreFile $RoxiCoreHash)) { throw 'Roxi core build failed.' }
     Assert-RoxiCoreSource $coreSource $overlayDir
 }
-Save-Artifact 'https://www.wintun.net/builds/wintun-0.14.1.zip' '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51' @(
-    @{ Name = 'wintun.dll'; Member = 'wintun/bin/amd64/wintun.dll'; Sha256 = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce' },
-    @{ Name = 'Wintun-LICENSE.txt'; Member = 'wintun/LICENSE.txt'; Sha256 = '183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2' }
-)
-Save-PlainFile "$rules/geosite/google.mrs" 'bbe551351d6cc3e134d461dc50293f636a32c843b3324d2da30745e1eda661a3' 'google.mrs'
-Save-PlainFile "$rules/geosite/cn.mrs" '85e0713db039749e60644a20be14c02aef650b97178bde7a0625be16c324822e' 'cn-domain.mrs'
-Save-PlainFile "$rules/geosite/microsoft@cn.mrs" 'ba61438136448454859e2eda5e1c0500a2415e6f794c4b0cdc35d2353b0bc009' 'microsoft-cn.mrs'
-Save-PlainFile "$rules/geosite/apple-cn.mrs" 'ec2428b5d5b56b235631305d605b4007bf7532d67fe264391587826b89f0de19' 'apple-cn.mrs'
-Save-PlainFile "$rules/geosite/gfw.mrs" '67681102bc1d58a702289eea4ca7e5ca1e1b5b82d6a7098d3f292cd32bb26cea' 'gfw.mrs'
-Save-PlainFile "$rules/geosite/openai.mrs" 'a37e5622d1d596981aadb799b2b20e9eccce02779b7fadb23f6a3574c58be7aa' 'openai.mrs'
-Save-PlainFile "$rules/geosite/github.mrs" 'a0e1ab9018ff089483694748dba30d37a54954c855fe330d7e0965b77cb4a546' 'github.mrs'
-Save-PlainFile "$rules/geoip/cn.mrs" '4eb1cd9f0d95c3fafd0dedf9f4b8b8307b4c4a965d332ad72217f4ad2778c247' 'cn-ip.mrs'
+
 $gpl = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
 Save-PlainFile 'https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/LICENSE' $gpl 'Mihomo-LICENSE.txt'
 Save-PlainFile "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$rulesLicenseRevision/LICENSE" $gpl 'Rules-LICENSE.txt'

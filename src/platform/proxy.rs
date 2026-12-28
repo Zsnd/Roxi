@@ -1,7 +1,7 @@
 //! Default LAN connection for the current user. VPN dial-up profiles and
 //! WinHTTP machine settings are intentionally left untouched.
 
-use super::{Session, clear, load, persist, recovery_pending, wide};
+use super::{ProxyGuard, Session, clear, load, persist, recovery_pending, wide};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path, ptr::null};
@@ -49,11 +49,19 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    fn owns_record(&self, dir: &Path) -> Result<bool> {
+        Ok(matches!(load(dir)?, Some(Session::Proxy(ref saved)) if saved == self))
+    }
+
+    fn discard_if_owned(&self, dir: &Path) -> Result<()> {
+        if self.owns_record(dir)? {
+            clear(dir)?;
+        }
+        Ok(())
+    }
+
     pub fn check_ownership(&self, dir: &Path) -> Result<()> {
-        ensure!(
-            matches!(load(dir)?, Some(Session::Proxy(ref saved)) if saved == self),
-            "系统代理恢复记录缺失或已变更"
-        );
+        ensure!(self.owns_record(dir)?, "系统代理恢复记录缺失或已变更");
         ensure!(
             WinInet.get()? == self.applied,
             "系统代理已由其他程序修改，Roxi 已停止接管"
@@ -231,16 +239,29 @@ pub enum ProxyAccess {
     Rollback(Proxy),
 }
 
-pub fn enable_proxy(dir: &Path, port: u16, access: ProxyAccess) -> Result<Snapshot> {
-    enable(&mut WinInet, dir, port, access)
+pub fn enable_proxy(dir: &Path, port: u16, access: ProxyAccess) -> Result<(Snapshot, ProxyGuard)> {
+    acquire(&mut WinInet, dir, port, access, |snapshot| {
+        ProxyGuard::start(dir, snapshot)
+    })
 }
 
+#[cfg(test)]
 fn enable(
     os: &mut impl SystemProxy,
     dir: &Path,
     port: u16,
     access: ProxyAccess,
 ) -> Result<Snapshot> {
+    acquire(os, dir, port, access, |_| Ok(())).map(|(snapshot, ())| snapshot)
+}
+
+fn acquire<G>(
+    os: &mut impl SystemProxy,
+    dir: &Path,
+    port: u16,
+    access: ProxyAccess,
+    arm: impl FnOnce(&Snapshot) -> Result<G>,
+) -> Result<(Snapshot, G)> {
     ensure!(port != 0, "无效的本机端口");
     ensure!(!recovery_pending(dir), "有待恢复的网络设置，请先执行修复");
     let previous = os.get()?;
@@ -262,20 +283,34 @@ fn enable(
     let Session::Proxy(state) = saved else {
         unreachable!()
     };
-    if os.get()? != state.previous {
-        clear(dir)?;
-        bail!("系统代理刚被修改，已取消接管");
-    }
+    // Never publish the loopback address until its independent recovery
+    // process holds a verified handle to this instance and the same record.
+    let prepare = || -> Result<G> {
+        let guard = arm(&state).context("无法启动系统代理恢复进程，未接管网络")?;
+        ensure!(
+            state.owns_record(dir)?,
+            "系统代理恢复记录已变更，已取消接管"
+        );
+        ensure!(os.get()? == state.previous, "系统代理刚被修改，已取消接管");
+        Ok(guard)
+    };
+    let guard = match prepare() {
+        Ok(guard) => guard,
+        Err(error) => {
+            state.discard_if_owned(dir)?;
+            return Err(error);
+        }
+    };
     let result = os.set(&state.applied).and_then(|()| {
         ensure!(os.get()? == state.applied, "系统未采用预期代理配置");
         Ok(())
     });
     if let Err(e) = result {
         restore_with(os, &state).context("接管失败且回退未完成，请重试网络修复")?;
-        clear(dir)?;
+        state.discard_if_owned(dir)?;
         return Err(e);
     }
-    Ok(state)
+    Ok((state, guard))
 }
 
 pub(super) fn restore_login(state: &Snapshot) -> Result<()> {
@@ -372,6 +407,50 @@ mod tests {
         let active = enable(&mut os, dir, 7890, Start(true))?;
         Ok((os, active))
     }
+
+    #[test]
+    fn guard_failure_prevents_any_proxy_change() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut os = Mock {
+            value: Proxy::local(8080),
+            writes: 0,
+            fail_once: false,
+        };
+        let result = acquire(&mut os, tmp.path(), 7890, Start(true), |_| -> Result<()> {
+            bail!("模拟恢复进程启动失败")
+        });
+        assert!(result.is_err());
+        assert_eq!(os.writes, 0);
+        assert!(!recovery_pending(tmp.path()));
+        Ok(())
+    }
+
+    #[test]
+    fn guard_setup_cannot_claim_or_clear_a_replaced_record() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut os = Mock {
+            value: Proxy::local(8080),
+            writes: 0,
+            fail_once: false,
+        };
+        let result = acquire(&mut os, tmp.path(), 7890, Start(true), |state| {
+            persist(
+                tmp.path(),
+                &Session::Proxy(Snapshot {
+                    previous: state.previous.clone(),
+                    applied: Proxy::local(9000),
+                }),
+            )
+        });
+        assert!(result.is_err());
+        assert_eq!(os.writes, 0);
+        assert!(
+            matches!(load(tmp.path())?, Some(Session::Proxy(saved)) if saved.applied == Proxy::local(9000))
+        );
+        Ok(())
+    }
+
+    mod guard_process;
 
     #[test]
     fn active_proxy_restores_even_after_journal_disappears() -> Result<()> {

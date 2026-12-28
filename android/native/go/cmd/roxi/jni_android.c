@@ -141,6 +141,27 @@ JNIEXPORT void JNICALL Java_dev_roxi_app_Native_resetNetwork(JNIEnv *env, jobjec
     RoxiResetNetwork();
 }
 
+JNIEXPORT void JNICALL Java_dev_roxi_app_Native_suspendAdaptive(JNIEnv *env, jobject self) {
+    RoxiSuspendAdaptive();
+}
+
+static jboolean update(JNIEnv *env, jstring payload, int kind) {
+    if (!payload) return JNI_FALSE;
+    const jchar *data = (*env)->GetStringChars(env, payload, NULL);
+    if (!data) return JNI_FALSE;
+    int ok = RoxiUpdate((uint16_t *)data, (*env)->GetStringLength(env, payload), kind);
+    (*env)->ReleaseStringChars(env, payload, data);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_roxi_app_Native_updateRules(JNIEnv *env, jobject self, jstring payload) {
+    return update(env, payload, 1);
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_roxi_app_Native_updateDNS(JNIEnv *env, jobject self, jstring payload) {
+    return update(env, payload, 2);
+}
+
 JNIEXPORT jboolean JNICALL Java_dev_roxi_app_Native_validateRules(
     JNIEnv *env, jobject self, jstring path) {
     if (!path) return JNI_FALSE;
