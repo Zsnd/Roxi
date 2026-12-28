@@ -51,13 +51,14 @@ impl Filter {
                 }
                 let (host, ip) = destination(c);
                 let fields = format!(
-                    "{} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {}",
                     endpoint(host, c.port),
                     endpoint(ip, c.port),
                     c.process,
                     rule_label(state, c),
                     c.chain,
                     c.network,
+                    c.failure.unwrap_or_default(),
                 )
                 .to_lowercase();
                 query.split_whitespace().all(|term| fields.contains(term))
@@ -279,14 +280,31 @@ impl UiState {
                     } else {
                         badge
                     };
-                    ui.text(if c.active { "活跃" } else { "已结束" })
-                        .text_sm()
-                        .muted();
+                    ui.text(if c.active {
+                        "活跃"
+                    } else if c.failure.is_some() {
+                        "失败"
+                    } else {
+                        "已结束"
+                    })
+                    .text_sm()
+                    .muted();
                 });
                 self.process_details(ui, c, ip, width);
                 ui.text(format!("命中  {}", rule_label(state, c)))
                     .text_sm()
                     .w(width);
+                if let Some(ms) = c.duration_ms {
+                    let outcome = c.failure.unwrap_or("已结束");
+                    let count = if c.failure_count > 1 {
+                        format!(" ×{} · 最近一次", c.failure_count)
+                    } else {
+                        String::new()
+                    };
+                    ui.text(format!("{outcome}{count} · {ms} ms"))
+                        .text_sm()
+                        .muted();
+                }
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text(format!(
                         "↓ {}   ↑ {}",

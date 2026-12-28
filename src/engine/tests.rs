@@ -436,7 +436,7 @@ fn actual_controller_local_tcp_and_reload() -> Result<()> {
         "bootstrap did not acknowledge stack"
     );
     for enabled in [true, false] {
-        core.sync_direct_stack(enabled);
+        assert_eq!(core.sync_direct_stack(enabled), Some(enabled));
         assert_eq!(core.direct_stack.0, Some(enabled));
     }
     let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -687,7 +687,14 @@ fn check_simultaneous_exits(core: &Core) -> Result<()> {
             assert_eq!(json["uploadTotal"], up.total + 14);
             assert_eq!(json["downloadTotal"], down.total + 26);
             let (u, d, rows) = core.stats()?;
-            assert!(rows.is_empty());
+            // The four completed transfers are delivered once, including
+            // both requests that never appeared in a live snapshot.
+            assert_eq!(rows.len(), 4);
+            assert!(
+                rows.iter()
+                    .all(|row| !row.active && row.failure.is_none() && row.duration_ms.is_some())
+            );
+            assert!(core.stats()?.2.is_empty());
             assert_eq!((u.proxy, u.direct, u.other), (5, 9, 0));
             assert_eq!((d.proxy, d.direct, d.other), (20, 6, 0));
             break;
@@ -768,6 +775,7 @@ fn local_hy2(work: &Path) -> Result<(Managed, Settings, String)> {
     server.sni = "localhost".into();
     let inbound = json!({
         "allow-lan":false,"log-level":"silent",
+        "hosts":{"services.googleapis.cn":"127.0.0.1","redirector.xn--ngstr-lra8j.com":"127.0.0.1","api.bilibili.com":"127.0.0.1"},
         "listeners":[{"name":"test","type":"hysteria2","listen":"127.0.0.1","port":port,
             "users":{"test-user":server.password},"certificate":pem["cert"],"private-key":pem["key"]}],
         "rules":["MATCH,DIRECT"]
@@ -825,6 +833,124 @@ fn authenticated_hy2_loopback() -> Result<()> {
     s.server.as_mut().unwrap().password = "wrong".into();
     core.reload(&s)?;
     assert!(core.check_node().is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Offline preview and Play-style two-step transfer with a synthetic HY2 relay and loopback endpoints."]
+fn preview_and_two_step_download_keep_the_same_exit() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (mut relay, mut s, _) = local_hy2(dir.path())?;
+    let mut core = Core::start(dir.path(), &s)?;
+    ensure!(relay.running(), "测试服务未启动");
+    core.check_node()?;
+    let api = "services.googleapis.cn";
+    let cdn = "redirector.xn--ngstr-lra8j.com";
+    let query = core.preview_route(api)?;
+    ensure!(
+        query.starts_with("代理")
+            && query.contains("RULE-SET,google,HY2")
+            && query.contains("RULE-SET,cn-domain,DIRECT"),
+        "{query}"
+    );
+    assert!(core.preview_route("api.bilibili.com")?.starts_with("直连"));
+    assert!(core.preview_route(cdn)?.starts_with("代理"));
+    assert!(core.preview_route("https://invalid.example/").is_err());
+    let (up, down, events) = core.stats()?;
+    assert_eq!((up.total, down.total, events.len()), (0, 0, 0));
+
+    // A local HTTPS proxy CONNECT plus test bytes. No external DNS or sites.
+    // Override only the loopback protection in this isolated core.
+    let mut cfg = core.config.clone();
+    for name in [api, cdn, "api.bilibili.com"] {
+        cfg["hosts"][name] = json!("127.0.0.1");
+    }
+    let entries = cfg["rules"].as_array_mut().unwrap();
+    entries.retain(|r| r.as_str().unwrap().starts_with("RULE-SET,"));
+    entries.push(json!("MATCH,REJECT"));
+    core.apply(&cfg)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    listener.set_nonblocking(true)?;
+    let read = |host: &str, reply: &[u8]| -> Result<Vec<u8>> {
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, core.port()))?;
+        client.set_read_timeout(Some(Duration::from_secs(8)))?;
+        write!(
+            client,
+            "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n"
+        )?;
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            let mut b = [0];
+            client
+                .read_exact(&mut b)
+                .with_context(|| format!("CONNECT 响应超时 {host}"))?;
+            header.push(b[0]);
+            ensure!(header.len() < 4096);
+        }
+        ensure!(
+            header.starts_with(b"HTTP/1.1 200") || header.starts_with(b"HTTP/1.0 200"),
+            "CONNECT 失败 {host}"
+        );
+        client.write_all(b"get")?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    sleep(Duration::from_millis(5))
+                }
+                Err(e) => return Err(e).with_context(|| format!("本地中继未收到 {host} 连接")),
+            }
+        };
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let mut req = [0; 3];
+        socket
+            .read_exact(&mut req)
+            .with_context(|| format!("本地中继未收到 {host} 请求"))?;
+        assert_eq!(&req, b"get");
+        socket.write_all(reply)?;
+        let mut data = vec![0; reply.len()];
+        client.read_exact(&mut data)?;
+        Ok(data)
+    };
+    let download = String::from_utf8(read(api, cdn.as_bytes())?)?;
+    assert_eq!(download, cdn);
+    assert_eq!(read(&download, b"test-package")?, b"test-package");
+    assert_eq!(read("api.bilibili.com", b"local")?, b"local");
+    let mut closed = Vec::new();
+    let until = Instant::now() + Duration::from_secs(4);
+    while closed.len() < 3 {
+        closed.extend(core.stats()?.2.into_iter().filter(|r| !r.active));
+        ensure!(Instant::now() < until, "未观察到全部短连接");
+        sleep(Duration::from_millis(15));
+    }
+    assert_eq!(
+        closed
+            .iter()
+            .filter(|r| r.exit == Some(Exit::Proxy) && r.rule == "Google")
+            .count(),
+        2
+    );
+    assert!(
+        closed.iter().all(|r| r.downloaded > 0 && r.uploaded > 0),
+        "未保留完整的短连接计数"
+    );
+    assert!(
+        closed
+            .iter()
+            .any(|r| r.exit == Some(Exit::Direct) && r.rule == "国内域名")
+    );
+    s.rules.push(Rule {
+        kind: RuleKind::Domain,
+        value: api.into(),
+        exit: Exit::Direct,
+        enabled: true,
+    });
+    core.reload(&s)?;
+    assert!(core.preview_route(api)?.starts_with("直连"));
     Ok(())
 }
 

@@ -118,6 +118,9 @@ struct Revision {
     published_utc: Option<String>,
     #[serde(default)]
     hashes: Hashes,
+    // 1.0.6 checked the eight file digests but not their routing decisions.
+    #[serde(default)]
+    checked_targets: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -135,6 +138,10 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 }
 
 impl Revision {
+    fn accepted(&self) -> bool {
+        self.checked_targets == digest(CASES.as_bytes())
+    }
+
     fn label(&self) -> String {
         format!("{} · {}", self.date, &self.sha[..8])
     }
@@ -160,8 +167,7 @@ impl Revision {
 }
 
 fn cache(dir: &Path) -> PathBuf {
-    // Revision::read rejects incomplete snapshots, including the previous
-    // seven-file format. Keep v2 so upgrades can replace it atomically.
+    // Keep v2 so upgrades can replace older snapshots atomically.
     dir.join("rules").join("v2")
 }
 
@@ -177,6 +183,7 @@ fn current(root: &Path) -> Option<(Revision, Pack)> {
     [stored.active, stored.backup]
         .into_iter()
         .flatten()
+        .filter(Revision::accepted)
         .find_map(|s| {
             let data = s.read(root).ok()?;
             Some((s, data))
@@ -185,14 +192,18 @@ fn current(root: &Path) -> Option<(Revision, Pack)> {
 
 pub fn last_update(dir: &Path) -> Option<SystemTime> {
     let root = cache(dir);
-    let _ = manifest(&root).active?.read(&root).ok()?;
+    let _ = manifest(&root)
+        .active
+        .filter(Revision::accepted)?
+        .read(&root)
+        .ok()?;
     root.join("active.json").metadata().ok()?.modified().ok()
 }
 
 /// GitHub's publication time, independent of when this PC last checked.
 pub fn last_publication(dir: &Path) -> Option<SystemTime> {
     let root = cache(dir);
-    let active = manifest(&root).active?;
+    let active = manifest(&root).active.filter(Revision::accepted)?;
     let utc = active.published_utc.as_deref()?;
     active.read(&root).ok()?;
     publication_time(utc).ok()
@@ -261,7 +272,9 @@ fn reuse_if_current(root: &Path, sha: &str, utc: &str) -> Result<Option<String>>
             ensure!(&utc[..10] >= rev.date.as_str(), "规则源版本已过期");
         }
     }
-    let Some(rev) = active.filter(|r| r.sha == sha) else {
+    // Preserve the publication floor above even for a legacy eight-file
+    // snapshot, but never skip validation merely because its SHA matches.
+    let Some(rev) = active.filter(|r| r.sha == sha && r.accepted()) else {
         return Ok(None);
     };
     rev.published_utc = Some(utc.into());
@@ -326,13 +339,69 @@ fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+const CASES: &str = include_str!("../../core/tunnel/roxi_targets.csv");
+
+// Use the core's conversion of the actual candidate snapshot. A syntactically
+// valid list can still direct Play's handshake and download to different exits.
+fn check_targets(matched: &[Option<&Provider>], pinned: bool) -> Result<()> {
+    for (line, found) in CASES.lines().zip(matched) {
+        let (host, expected) = line.split_once(',').context("回归样本无效")?;
+        let want = PROVIDERS
+            .iter()
+            .find(|p| p.id == expected)
+            .context("未知规则组")?;
+        let Some(hit) = found else {
+            anyhow::bail!("关键域名未命中规则 · {host}，保留原版本")
+        };
+        ensure!(
+            hit.exit == want.exit
+                && (!(pinned || host == "services.googleapis.cn") || hit.id == expected),
+            "关键域名分流改变 · {host}，保留原版本"
+        );
+    }
+    Ok(())
+}
+
+fn match_targets(text: &str, provider: &'static Provider, hits: &mut [Option<&'static Provider>]) {
+    // MRS domain conversion produces exact names and +.suffix entries.
+    let mut relevant = std::collections::HashMap::<String, Vec<usize>>::new();
+    for (index, (line, hit)) in CASES.lines().zip(hits.iter()).enumerate() {
+        if hit.is_some() {
+            continue;
+        }
+        let Some((host, _)) = line.split_once(',') else {
+            continue;
+        };
+        relevant.entry(host.to_owned()).or_default().push(index);
+        let mut current = host;
+        loop {
+            relevant
+                .entry(format!("+.{current}"))
+                .or_default()
+                .push(index);
+            let Some((_, tail)) = current.split_once('.') else {
+                break;
+            };
+            current = tail;
+        }
+    }
+    for line in text.lines() {
+        if let Some(indices) = relevant.get(line) {
+            for &i in indices {
+                hits[i] = Some(provider);
+            }
+        }
+    }
+}
+
 fn activate(
     root: &Path,
     runtime: &super::VerifiedRuntime,
-    candidate: Revision,
+    mut candidate: Revision,
     pack: Pack,
 ) -> Result<String> {
     ensure!(hashes(&pack) == candidate.hashes, "下载的规则校验不一致");
+    let mut hits = vec![None; CASES.lines().count()];
     for (provider, data) in PROVIDERS.iter().zip(&pack) {
         // The converter's output is named by behavior. Isolate runs so
         // providers of the same type cannot reuse stale output.
@@ -341,13 +410,30 @@ fn activate(
         fs::write(test.path().join(&file), data)?;
         Managed::validate_mrs(&runtime.exe, test.path(), provider.behavior, &file)
             .with_context(|| format!("核心无法读取 {} 规则，保留原版本", provider.id))?;
+        if provider.behavior == "domain" {
+            let output = test.path().join("domain.check");
+            ensure!(
+                fs::metadata(&output)?.len() <= 32 * 1024 * 1024,
+                "规则展开后过大"
+            );
+            match_targets(&fs::read_to_string(output)?, provider, &mut hits);
+        }
     }
+    check_targets(&hits, candidate.sha == BUILTIN_REV)?;
+    candidate.checked_targets = digest(CASES.as_bytes());
     let mut old = manifest(root);
     let previous = current(root).map(|(s, _)| s);
     let backup = if previous.as_ref().is_some_and(|s| s.sha == candidate.sha) {
         old.backup.take()
     } else {
-        previous
+        // Retain a complete legacy snapshot for a downgrade. This client
+        // never stages a backup unless it passed the current checks.
+        previous.or_else(|| {
+            old.active
+                .as_ref()
+                .filter(|r| r.read(root).is_ok())
+                .cloned()
+        })
     };
     let label = candidate.label();
     for (provider, data) in PROVIDERS.iter().zip(&pack) {
@@ -461,6 +547,7 @@ pub fn update_rules(dir: &Path, proxy_port: Option<u16>) -> Result<String> {
         date: utc[..10].into(),
         published_utc: Some(utc.into()),
         hashes: hashes(&pack),
+        checked_targets: String::new(),
     };
     let runtime = super::verified_exe(false)?;
     activate(&root, &runtime, candidate, pack)
@@ -549,6 +636,7 @@ mod tests {
             date: "2026-12-25".into(),
             published_utc: None,
             hashes,
+            checked_targets: digest(CASES.as_bytes()),
         })
     }
 
@@ -581,6 +669,40 @@ mod tests {
         let (revision, pack) = current(&root).unwrap();
         assert_eq!(revision.sha, backup.sha);
         assert_eq!(hashes(&pack), backup.hashes);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_eight_files_require_validation_even_for_the_same_commit() -> Result<()> {
+        let dir = TempDir::new()?;
+        let root = cache(dir.path());
+        fs::create_dir_all(&root)?;
+        let mut legacy = write_pack(&root, 2)?;
+        let utc = "2026-12-25T02:44:14Z";
+        legacy.published_utc = Some(utc.into());
+        let path = root.join("active.json");
+        let mut old = serde_json::json!({"active":legacy});
+        old["active"]
+            .as_object_mut()
+            .unwrap()
+            .remove("checked_targets");
+        let original = serde_json::to_vec(&old)?;
+        fs::write(&path, &original)?;
+        assert!(current(&root).is_none());
+        assert!(last_update(dir.path()).is_none());
+        assert!(last_publication(dir.path()).is_none());
+        assert!(reuse_if_current(&root, &legacy.sha, utc)?.is_none());
+        assert!(reuse_if_current(&root, &legacy.sha, "2026-12-25T02:44:13Z").is_err());
+        assert_eq!(fs::read(&path)?, original);
+        assert_eq!(hashes(&legacy.read(&root)?), legacy.hashes);
+
+        let backup = write_pack(&root, 1)?;
+        old["backup"] = serde_json::to_value(&backup)?;
+        fs::write(&path, serde_json::to_vec(&old)?)?;
+        assert_eq!(current(&root).unwrap().0.sha, backup.sha);
+        old["backup"]["checked_targets"] = "earlier fixtures".into();
+        fs::write(&path, serde_json::to_vec(&old)?)?;
+        assert!(current(&root).is_none());
         Ok(())
     }
 
@@ -625,6 +747,20 @@ mod tests {
     }
 
     #[test]
+    fn missing_google_suffix_cannot_fall_through_to_domestic() {
+        let mut hits = vec![None; CASES.lines().count()];
+        match_targets("+.googleapis.com\n", &PROVIDERS[0], &mut hits);
+        match_targets("+.cn\n", &PROVIDERS[1], &mut hits);
+        assert_eq!(hits[0].unwrap().id, "cn-domain");
+        assert!(
+            check_targets(&hits, false)
+                .unwrap_err()
+                .to_string()
+                .contains("services.googleapis.cn")
+        );
+    }
+
+    #[test]
     fn corrupt_service_provider_reverts_the_whole_pack() -> Result<()> {
         let root = TempDir::new()?;
         let active = write_pack(root.path(), 2)?;
@@ -662,6 +798,7 @@ mod tests {
             date: BUILTIN_UTC[..10].into(),
             published_utc: Some(BUILTIN_UTC.into()),
             hashes: hashes(&pack),
+            checked_targets: String::new(),
         };
         let exe = super::super::verified_exe(false)?;
         let mut legacy = revision.clone();
@@ -679,6 +816,8 @@ mod tests {
             assert!(domains.lines().any(|line| line == suffix), "{suffix}");
         }
         let version = activate(&root, &exe, revision.clone(), pack.clone())?;
+        assert!(current(&root).unwrap().0.accepted());
+        assert!(reuse_if_current(&root, BUILTIN_REV, BUILTIN_UTC)?.is_some());
         let (staged, label) = stage(dir.path(), stage_dir.path())?;
         assert_eq!(label, version);
         for (file, data) in staged.iter().zip(&pack) {

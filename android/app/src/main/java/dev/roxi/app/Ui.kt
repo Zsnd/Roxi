@@ -24,7 +24,8 @@ import androidx.compose.ui.unit.sp
 
 private enum class Page(val title: String, val mark: Mark? = null) {
     Home("首页", Mark.Home), Rules("规则", Mark.Sliders), Flows("连接", Mark.Flows),
-    Editor("服务器"), Traffic("流量统计"), Adaptive("自适应分流"), RuleEditor("手动规则")
+    Editor("服务器"), Traffic("流量统计"), Adaptive("自适应分流"), RuleEditor("手动规则"),
+    Diagnostics("诊断与设置"), Preview("域名预演")
 }
 
 internal val UiState.switching: Boolean
@@ -44,6 +45,7 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
 
     fun navigate(destination: Page) {
         if (destination != page) send(Cmd.CancelImport)
+        if (page == Page.Preview && destination != page) send(Cmd.PreviewDomain(""))
         if (page == Page.Editor && destination != page) {
             draft = Node()
             awaitingSave = null
@@ -54,7 +56,7 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
 
     fun back() {
         if (pickingApp) pickingApp = false
-        else navigate(if (page == Page.Adaptive || page == Page.RuleEditor) Page.Rules else Page.Home)
+        else navigate(if (page == Page.Adaptive || page == Page.RuleEditor || page == Page.Preview) Page.Rules else Page.Home)
     }
 
     fun editNode() {
@@ -111,6 +113,8 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
                                     modifier = Modifier.alignByBaseline(), color = palette.primary, letterSpacing = (-1).sp)
                                 Hint("v" + BuildConfig.VERSION_NAME, Modifier.padding(start = 7.dp).alignByBaseline())
                             }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { navigate(Page.Diagnostics) }) { Text("诊断与设置") }
                         } else {
                             if (page.mark == null) Tool(Mark.Back, "返回", tint = palette.onSurface) { back() }
                             else Spacer(Modifier.width(8.dp))
@@ -138,7 +142,9 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
                         Page.Traffic -> TrafficPage(state)
                         Page.Flows -> FlowsPage(state, send)
                         Page.Adaptive -> AdaptivePage(state)
-                        Page.Rules -> RulesPage(state, send, ::edit) { navigate(Page.Adaptive) }
+                        Page.Rules -> RulesPage(state, send, ::edit, { navigate(Page.Preview) }) { navigate(Page.Adaptive) }
+                        Page.Diagnostics -> DiagnosticsPage(state, send)
+                        Page.Preview -> PreviewPage(state, send)
                         Page.RuleEditor -> RuleEditor(state, send, editRule, pickingApp, { pickingApp = it }, ::back)
                         Page.Editor -> key(editorKey) {
                             NodeEditor(state, draft, { draft = it }, send) { start ->

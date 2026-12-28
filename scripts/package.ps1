@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([switch] $SkipSmoke)
+param([switch] $SkipSmoke, [switch] $SignUpdate)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/core-source.ps1"
 $root = Split-Path $PSScriptRoot -Parent
@@ -59,8 +59,14 @@ try {
     # Package an explicit allowlist, even when reusing a developer's dist directory.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = "$dir.zip"
-    $stream = [IO.File]::Open($archive,[IO.FileMode]::Create)
+    $stream = [IO.File]::Open($archive,[IO.FileMode]::OpenOrCreate)
     try {
+        # A same-version rebuild must never leave a previous detached
+        # signature beside a new ZIP, even if installation or signing fails.
+        if (Test-Path -LiteralPath "$archive.sig" -PathType Leaf) {
+            Remove-Item -LiteralPath "$archive.sig" -Force
+        }
+        $stream.SetLength(0)
         $zip = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$true)
         try {
             $ship = @('Roxi.exe','USAGE.md') + @($files | ForEach-Object { "runtime/$_" })
@@ -73,6 +79,9 @@ try {
     "$hash  $name.zip" | Set-Content -Encoding ASCII -LiteralPath "$archive.sha256"
     Write-Host "$archive   SHA256 $hash"
     & "$PSScriptRoot/package-installer.ps1" -Archive $archive -Executable $exe
+    if ($SignUpdate) {
+        & "$PSScriptRoot/sign-update.ps1" -Archive $archive
+    }
 } finally {
     Pop-Location
 }

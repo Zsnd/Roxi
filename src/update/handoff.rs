@@ -102,7 +102,7 @@ impl Prepared {
     }
 }
 
-fn parent_pid() -> Result<u32> {
+pub(crate) fn parent_pid() -> Result<u32> {
     // SAFETY: the snapshot is owned for the duration of the enumeration.
     // PROCESSENTRY32W is initialized with dwSize as required by ToolHelp.
     unsafe {

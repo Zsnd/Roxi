@@ -20,6 +20,9 @@ object Native {
     external fun stop()
     external fun pauseForReload()
     external fun resetNetwork()
+    external fun suspendAdaptive()
+    external fun updateRules(payload:String):Boolean
+    external fun updateDNS(payload:String):Boolean
     external fun validateRules(rulesDir:String):Boolean
     fun protectSocket(fd:Int):Boolean = runCatching { service?.protect(fd)==true }.getOrDefault(false)
     fun packageFor(protocol:Int,src:String,sport:Int,dst:String,dport:Int):String =
@@ -70,10 +73,11 @@ class LocalApi {
         } finally {c.disconnect()}
     }
 
-    fun exitDelay():String {
+    fun exitDelay(backup:Boolean=false):String {
         val path="proxies/HY2"
-        val result=JSONObject(call("$path/delay?url=https%3A%2F%2Fwww.google.com%2Fgenerate_204&timeout=5000&expected=204",timeout=6200))
-        val alive=JSONObject(call(path)).getJSONObject("extra").getJSONObject("https://www.google.com/generate_204").getBoolean("alive")
+        val host=if(backup)"cp.cloudflare.com" else "www.google.com"
+        val result=JSONObject(call("$path/delay?url=https%3A%2F%2F$host%2Fgenerate_204&timeout=5000&expected=204",timeout=6200))
+        val alive=JSONObject(call(path)).getJSONObject("extra").getJSONObject("https://$host/generate_204").getBoolean("alive")
         val value=result.getInt("delay")
         check(alive&&value in 1..65535)
         return "$value ms"

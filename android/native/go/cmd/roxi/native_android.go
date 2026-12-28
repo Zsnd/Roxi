@@ -51,6 +51,18 @@ func RoxiPauseForReload() { pauseForReload() }
 //export RoxiResetNetwork
 func RoxiResetNetwork() { resetNetwork() }
 
+//export RoxiSuspendAdaptive
+func RoxiSuspendAdaptive() { suspendAdaptive() }
+
+//export RoxiUpdate
+func RoxiUpdate(data *C.uint16_t, n, kind C.int) C.int {
+	payload := fromJNI(data, n)
+	if kind == 1 && updateRules(payload) || kind == 2 && updateDNS(payload) {
+		return 1
+	}
+	return 0
+}
+
 //export RoxiValidateRules
 func RoxiValidateRules(dir *C.uint16_t, n C.int) C.int {
 	if validateRules(fromJNI(dir, n)) {

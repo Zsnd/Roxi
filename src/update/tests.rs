@@ -8,6 +8,67 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 const TEST_VERSION: &str = "1.2.3";
 
+#[test]
+#[ignore = "Requires a known previous archive and a signed candidate in dist. Uses only temporary installs."]
+fn packaged_upgrade_and_failed_commit_preserve_previous_install() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    if std::env::var_os("ROXI_TEST_UPGRADE").is_none() {
+        return Ok(());
+    }
+    let previous = env::var("ROXI_PREVIOUS_VERSION")?;
+    let digest = env::var("ROXI_PREVIOUS_SHA256")?;
+    let version = env!("CARGO_PKG_VERSION");
+    ensure!(release::newer_stable(version, &previous)?, "旧版本号无效");
+    let zip = |v: &str| format!("dist/Roxi-{v}-windows-x64.zip");
+    let old = fs::read(zip(&previous))?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&old)).eq_ignore_ascii_case(&digest),
+        "旧版校验不符"
+    );
+    let current = fs::read(zip(version))?;
+    signature::verify(
+        version,
+        current.len() as u64,
+        &format!("{:x}", Sha256::digest(&current)),
+        &fs::read(format!("{}.sig", zip(version)))?,
+    )?;
+    let dest = tempfile::tempdir()?;
+    let before = extract(Cursor::new(old), &previous, dest.path())?;
+    let installed = dest.path().join("Roxi.exe");
+    self_test(dest.path(), &before)?;
+    assert_eq!(product_version(&installed)?, release::numbers(&previous)?);
+    let marker = dest.path().join("preserve.test");
+    fs::write(&marker, b"not part of release")?;
+    for fail in [true, false] {
+        let stage = tempfile::tempdir()?;
+        let after = extract(Cursor::new(&current), version, stage.path())?;
+        self_test(stage.path(), &after)?;
+        let mut finalized = false;
+        let attempt = replace(stage.path(), dest.path(), || {
+            self_test(dest.path(), &after)?;
+            finalized = true;
+            ensure!(!fail, "模拟提交失败");
+            Ok(())
+        });
+        assert!(finalized, "{attempt:?}");
+        if fail {
+            assert!(attempt.is_err());
+        } else {
+            attempt?;
+        }
+        let (expected, revision) = if fail {
+            (&before, previous.as_str())
+        } else {
+            (&after, version)
+        };
+        assert_eq!(product_version(&installed)?, release::numbers(revision)?);
+        assert_eq!(&handoff::manifest(dest.path())?, expected);
+        assert_eq!(fs::read(&marker)?, b"not part of release");
+        self_test(dest.path(), expected)?;
+    }
+    Ok(())
+}
+
 fn fixture(first: &str, count: usize) -> Cursor<Vec<u8>> {
     let mut z = ZipWriter::new(Cursor::new(vec![]));
     for (i, name) in FILES.iter().take(count).enumerate() {
@@ -142,13 +203,15 @@ fn api_response() -> serde_json::Value {
            "digest":format!("sha256:{}", "a".repeat(64)),
            "browser_download_url":"https://github.com/Zsnd/Roxi/releases/download/v1.2.3/Roxi-1.2.3-windows-x64.zip"},
           {"name":"Roxi-1.2.3-windows-x64.zip.sha256","state":"uploaded","size":97,
-           "browser_download_url":"https://github.com/Zsnd/Roxi/releases/download/v1.2.3/Roxi-1.2.3-windows-x64.zip.sha256"}
+           "browser_download_url":"https://github.com/Zsnd/Roxi/releases/download/v1.2.3/Roxi-1.2.3-windows-x64.zip.sha256"},
+          {"name":"Roxi-1.2.3-windows-x64.zip.sig","state":"uploaded","size":170,
+           "browser_download_url":"https://github.com/Zsnd/Roxi/releases/download/v1.2.3/Roxi-1.2.3-windows-x64.zip.sig"}
        ]
     })
 }
 
 #[test]
-fn stable_releases_require_exact_publisher_platform_and_pair() -> Result<()> {
+fn stable_releases_require_exact_publisher_platform_and_signature() -> Result<()> {
     let valid = api_response();
     assert_eq!(
         release::parse(&valid, "1.1.9")?.unwrap().version,

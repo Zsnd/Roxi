@@ -16,6 +16,35 @@ func hasRoxiFlowProxy(r *http.Request) bool {
 	return ok && p.Name() == "HY2" && p.Type() == C.Hysteria2
 }
 
+func previewRoxiDomain(w http.ResponseWriter, r *http.Request) {
+	if !hasRoxiFlowProxy(r) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var payload struct {
+		Host string `json:"host"`
+	}
+	const limit = 1024
+	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil || len(data) > limit {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&payload) != nil || decoder.Decode(new(any)) != io.EOF {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	result, ok := tunnel.PreviewRoxiDomain(payload.Host)
+	if !ok {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	render.JSON(w, r, result)
+}
+
 func updateRoxiChoices(w http.ResponseWriter, r *http.Request) {
 	if !hasRoxiFlowProxy(r) {
 		w.WriteHeader(http.StatusBadRequest)

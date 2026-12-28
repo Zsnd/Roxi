@@ -279,6 +279,11 @@ func TestEmbeddedLifetime(t *testing.T) {
 		}{
 			{"GET", "/version", true, 200}, {"GET", "/configs", true, 200}, {"GET", "/proxies/HY2", true, 200},
 			{"GET", "/connections", false, 401}, {"GET", "/connections", true, 200},
+			{"GET", "/connections?drain=true", false, 401}, {"GET", "/connections?drain=true", true, 200},
+			{"GET", "/dns/query?name=www.google.com&type=A", false, 401},
+			{"GET", "/dns/query?name=example.test&type=A", true, 404},
+			{"GET", "/dns/query?name=www.google.com&type=AAAA", true, 404},
+			{"POST", "/proxies/HY2/rule-preview", false, 401}, {"POST", "/proxies/HY2/rule-preview", true, 400},
 			{"GET", "/proxies/HY2/route-observations", true, 200}, {"GET", "/restart", true, 404}, {"GET", "/storage", true, 404},
 			{"GET", "/proxies/DIRECT", true, 404}, {"GET", "/proxies/HY2/delay", true, 400},
 			{"PUT", "/proxies/HY2/route-choices", true, 400}, {"POST", "/proxies/HY2/route-test", true, 400},
@@ -329,7 +334,7 @@ func TestEmbeddedLifetime(t *testing.T) {
 				}
 			}
 			choices(current, 204)
-			resetNetwork()
+			suspendAdaptive()
 			choices(current, 409)
 			choices(current+1, 204)
 		}

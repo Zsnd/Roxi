@@ -1,11 +1,15 @@
 #Requires -Version 5.1
 # Shared by the build, offline preparation and final staging checks.
-$RoxiCoreVersion = 'v1.19.36-roxi.4'
-$RoxiCoreHash = '41c3e0c7aaddbffda5805996f0cfd0dbe4c2e5155e322a52c8f5f9e0a473d6f2'
+$RoxiCoreVersion = 'v1.19.36-roxi.5'
+$RoxiCoreHash = 'ae5530a4994515709992927f2b1f522f5d0fd1ee52b18526c03ee675fcd9d758'
 
 function Get-RoxiCoreOverlay([string] $Directory) {
     $base = (Get-Item -LiteralPath $Directory -ErrorAction Stop).FullName
     $files = @{ 'ROXI.md' = (Join-Path $base 'README.md') }
+    $fixtures = Join-Path $base 'tunnel/roxi_targets.csv'
+    if (Test-Path -LiteralPath $fixtures -PathType Leaf) {
+        $files.Add('tunnel/roxi_targets.csv', $fixtures)
+    }
     foreach ($entry in Get-ChildItem -LiteralPath $base -Recurse -File -Filter '*.go') {
         $name = $entry.FullName.Substring($base.Length + 1).Replace('\','/')
         $files.Add($name, $entry.FullName)

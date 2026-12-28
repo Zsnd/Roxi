@@ -7,7 +7,7 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>源码 v1.0.6</strong> · 下载 v1.0.5 ·
+  <strong>源码 v1.1.0</strong> · 下载 v1.0.5 ·
   <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-windows-x64-setup.exe">Windows 安装版</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-windows-x64.zip">Windows 便携版</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-android-arm64.apk">Android APK</a> ·
@@ -26,7 +26,9 @@
 | 远程规则 | 内置八份 [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 规则，每日检查或手动更新，校验失败保留旧版 |
 | 自适应分流（实验） | 自动评估未命中的 TCP 连接，记住直连选择，持续低速时复核 |
 | 延迟检测 | 节点 Ping 测到服务器的往返时间，出口请求测经 HY2 访问测试网站的耗时 |
-| 连接查询 | 按目标、应用、命中规则、出口和 TCP/UDP 筛选，查看每条连接的上下行流量 |
+| 连接查询 | 查看活跃连接、短连接、拨号失败类别和耗时，连续相同失败合并显示 |
+| 分流预演 | 按规则运行时，输入域名即可查看候选规则及首个命中，不解析域名、不访问目标 |
+| 故障诊断 | 分阶段查看节点、DNS 和代理出口结果，预览最近的脱敏事件 |
 | 流量统计 | 分开统计代理和直连，查看本次、本月和累计用量 |
 
 | 平台差异 | Windows 11 x64 | Android 10 及以上 ARM64 |
@@ -36,9 +38,9 @@
 | 按应用分流 | 程序路径或进程名 | 应用包名 |
 | 自适应评估 | 仅在确认非计量的网络上评估 | 包括蜂窝网络，重新联网后复核 |
 | 连接详情 | 可筛选活跃连接、复制路径、修改域名出口 | 可查看应用包名和连接状态 |
-| 启动与退出 | 关闭到托盘，可随用户登录启动，记住上次启停状态 | 手动启停，手机重启后需重新连接 |
+| 启动与退出 | 关闭到托盘，可随用户登录启动，系统代理附带独立恢复进程 | 默认手动启停，可选在升级、重启或进程回收后恢复 VPN |
 | 数据保护 | Windows DPAPI，支持同机同账户配置备份和恢复 | Android Keystore，数据保存在应用私有目录 |
-| 软件更新 | 后台检查正式版，首页提示并支持一键更新重启 | 下载同签名的新 APK 覆盖安装 |
+| 软件更新 | 内置发布者公钥验证更新，支持一键更新重启 | 下载同签名的新 APK 覆盖安装 |
 
 当前仅支持**单个 HY2 节点**，暂不支持订阅、多节点切换或其他远程代理协议。
 

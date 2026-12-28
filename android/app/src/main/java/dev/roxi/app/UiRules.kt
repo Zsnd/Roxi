@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun RulesPage(state: UiState, send: (Cmd) -> Unit, edit: (Rule?) -> Unit, adaptive: () -> Unit) {
+internal fun RulesPage(state: UiState, send: (Cmd) -> Unit, edit: (Rule?) -> Unit, preview: () -> Unit, adaptive: () -> Unit) {
     val apps = remember(state.apps) { state.apps.associate { it.pkg to it.name } }
     LaunchedEffect(state.rules) {
         if (!state.appsLoaded && state.rules.any { it.isApp }) send(Cmd.Apps)
@@ -33,6 +33,7 @@ internal fun RulesPage(state: UiState, send: (Cmd) -> Unit, edit: (Rule?) -> Uni
                     Column(Modifier.weight(1f)) {
                         Text("分流数据", fontWeight = FontWeight.SemiBold)
                         Hint(state.version)
+                        Hint(state.ruleStatus)
                     }
                     if (state.updating) {
                         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
@@ -43,13 +44,22 @@ internal fun RulesPage(state: UiState, send: (Cmd) -> Unit, edit: (Rule?) -> Uni
                     }
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = palette.outlineVariant)
+                Row(Modifier.fillMaxWidth().clickable(onClick = preview).padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TileIcon(Mark.Search)
+                    Text("域名预演", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Hint("离线匹配")
+                    Glyph(Mark.Next, palette.onSurfaceVariant, 18.dp)
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = palette.outlineVariant)
                 Row(Modifier.fillMaxWidth().clickable(onClick = adaptive).padding(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     TileIcon(Mark.Branch)
                     Text("自适应分流", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                     Hint(when {
-                        state.mode != Mode.RULE -> "已暂停"
+                        state.mode != Mode.RULE || !state.probes -> "已暂停"
                         state.adaptive.isNotEmpty() -> state.adaptive.size.toString()
                         else -> "自动"
                     })
@@ -221,7 +231,11 @@ internal fun RuleEditor(
 @Composable
 internal fun AdaptivePage(state: UiState) {
     if (state.adaptive.isEmpty()) {
-        Empty(if (state.mode == Mode.RULE) "暂无分流记录" else "按规则时自动启用")
+        Empty(when {
+            !state.probes -> "主动探测已关闭，可在首页「诊断与设置」开启"
+            state.mode == Mode.RULE -> "暂无分流记录"
+            else -> "按规则时自动启用"
+        })
         return
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),

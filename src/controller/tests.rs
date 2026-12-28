@@ -294,6 +294,31 @@ fn a_cancelled_start_cannot_request_elevation_or_reopen_the_tray() {
 }
 
 #[test]
+fn network_invalidation_keeps_the_dns_reload_barrier_until_the_job_finishes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (tx, _) = mpsc::channel();
+    let mut worker = Worker::new(
+        dir.path().into(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    let (release, wait) = mpsc::channel();
+    worker.diagnosis = Some(thread::spawn(move || {
+        let _ = wait.recv();
+        Connectivity::default()
+    }));
+    worker.s.diagnosing = true;
+    assert!(worker.ensure_diagnosis_idle().is_err());
+    worker.clear_probes();
+    assert!(worker.ensure_diagnosis_idle().is_err());
+    release.send(())?;
+    worker.diagnosis.take().unwrap().join().unwrap();
+    worker.ensure_diagnosis_idle()
+}
+
+#[test]
 fn replacing_the_server_discards_its_pending_ping_and_probe() {
     let dir = tempfile::tempdir().unwrap();
     let (tx, _) = mpsc::channel();

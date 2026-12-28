@@ -51,21 +51,25 @@ internal fun FlowsPage(state: UiState, send: (Cmd) -> Unit) {
     var exit by remember { mutableIntStateOf(0) }
     var network by remember { mutableIntStateOf(0) }
     var selecting by remember { mutableStateOf(false) }
+    var failures by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
     val exits = listOf("全部", "代理", "直连", "其他")
     val protocols = listOf("协议", "TCP", "UDP")
-    val filtered = remember(state.flows, appNames, query, exit, network) {
+    val filtered = remember(state.flows, appNames, query, exit, network, failures) {
         val needle = query.trim()
         state.flows.filter {
-            (exit == 0 || it.exit == exits[exit]) && (network == 0 || it.network == protocols[network]) &&
+            (!failures || it.failure.isNotEmpty()) && (exit == 0 || it.exit == exits[exit]) && (network == 0 || it.network == protocols[network]) &&
                 (needle.isEmpty() || it.target.contains(needle, true) || it.app.contains(needle, true) ||
                     appNames[it.app]?.contains(needle, true) == true || it.rule.contains(needle, true))
         }
     }
-    LaunchedEffect(query, exit, network) { list.scrollToItem(0) }
+    LaunchedEffect(query, exit, network, failures) { list.scrollToItem(0) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Search(query, "搜索地址、应用或规则") { query = it }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Search(query, "搜索地址、应用或规则", Modifier.weight(1f)) { query = it }
+            FilterChip(failures, { failures = !failures }, label = { Text("仅失败") })
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChoiceBar(exits, exit, Modifier.weight(1f)) { exit = it }
             Box {
@@ -127,6 +131,11 @@ private fun FlowRow(flow: Flow, appName: String?, expanded: Boolean, toggle: () 
             Glyph(Mark.Down, palette.onSurfaceVariant, 14.dp)
             Hint(amount(flow.down))
         }
+        if (flow.failure.isNotEmpty()) {
+            val count = if (flow.attempts == 1) "" else " × ${flow.attempts} · 最近一次"
+            val duration = if (flow.durationMs < 0) "" else " · ${flow.durationMs} ms"
+            Text(flow.failure + count + duration, color = palette.error, fontSize = 13.sp)
+        }
         if (expanded) {
             HorizontalDivider(Modifier.padding(vertical = 3.dp), color = palette.outlineVariant)
             if (appName != null && appName != flow.app) {
@@ -135,7 +144,11 @@ private fun FlowRow(flow: Flow, appName: String?, expanded: Boolean, toggle: () 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(flow.rule, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 20.sp,
                     color = palette.onSurfaceVariant)
-                Hint(if (flow.active) "连接中" else "已结束")
+                Hint(when {
+                    flow.active -> "连接中"
+                    flow.durationMs < 0 || flow.failure.isNotEmpty() -> "已结束"
+                    else -> "已结束 · ${flow.durationMs} ms"
+                })
             }
         }
     }

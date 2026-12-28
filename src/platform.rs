@@ -30,6 +30,8 @@ mod monitor;
 mod network;
 mod ping;
 mod proxy;
+mod proxy_guard;
+mod route_watch;
 mod startup;
 
 pub use elevation::{Elevation, acknowledge_admin, launch_admin};
@@ -39,6 +41,8 @@ pub use ping::{PingResult, node_ping};
 pub use proxy::{
     ProxyAccess, Snapshot as ProxySnapshot, enable_proxy, previous_proxy, proxy_conflict,
 };
+pub use proxy_guard::{ProxyGuard, run_proxy_guard};
+pub use route_watch::RouteWatch;
 pub use startup::{autostart_registered, refresh_autostart, set_autostart};
 
 fn wide(value: &OsStr) -> Vec<u16> {

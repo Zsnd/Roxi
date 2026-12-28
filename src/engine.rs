@@ -29,7 +29,7 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const EXE_HASH: &str = "41c3e0c7aaddbffda5805996f0cfd0dbe4c2e5155e322a52c8f5f9e0a473d6f2";
+const EXE_HASH: &str = "ae5530a4994515709992927f2b1f522f5d0fd1ee52b18526c03ee675fcd9d758";
 const DLL_HASH: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 // Same target as v2rayN's default real connection test. Never use a URL
 // taken from an imported profile or an earlier version's settings.
@@ -270,7 +270,7 @@ impl Core {
             .bearer_auth(&self.secret)
     }
 
-    pub fn sync_direct_stack(&mut self, ipv4_only: bool) {
+    pub fn sync_direct_stack(&mut self, ipv4_only: bool) -> Option<bool> {
         let request = self.request(reqwest::Method::PUT, "/proxies/DIRECT/ip-stack");
         self.direct_stack.sync(ipv4_only, || {
             request
@@ -280,6 +280,7 @@ impl Core {
                 .ok()
                 .map(|response| response.status())
         });
+        self.direct_stack.0
     }
 
     fn get(&self, path: &str) -> Result<Value> {
@@ -297,7 +298,7 @@ impl Core {
             ensure!(self.alive(), "Mihomo 启动失败，请检查本地端口与配置");
             if self.process.owns_ports(self.port, self.ctl)? {
                 let version = self.get("/version").context("核心身份验证失败")?;
-                ensure!(version["version"] == "v1.19.36-roxi.4", "核心版本不匹配");
+                ensure!(version["version"] == "v1.19.36-roxi.5", "核心版本不匹配");
                 return Ok(());
             }
             sleep(Duration::from_millis(75));
@@ -348,6 +349,33 @@ impl Core {
         self.prepare_node_check()?()
     }
 
+    pub fn preview_route(&self, host: &str) -> Result<String> {
+        let reply: Value = self
+            .request(reqwest::Method::POST, "/proxies/HY2/rule-preview")
+            .timeout(Duration::from_secs(1))
+            .json(&json!({"host":host}))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        let policy = match reply["exit"].as_str() {
+            Some("DIRECT") => "直连",
+            Some("HY2") => "代理",
+            _ => bail!("预演返回的出口无效"),
+        };
+        let hits = reply["matches"]
+            .as_array()
+            .context("预演结果无效")?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        let reason = if reply["adaptive"] == true {
+            "默认出口，符合条件时可自适应"
+        } else {
+            "优先命中第一项"
+        };
+        Ok(format!("{policy} · {reason}\n{}", hits.join("  →  ")))
+    }
+
     pub fn prepare_node_check(&self) -> Result<impl FnOnce() -> Result<()> + Send + use<>> {
         ensure!(self.config["proxies"][0]["name"] == "HY2", "请先添加服务器");
         let request = self
@@ -368,6 +396,52 @@ impl Core {
 
     pub fn prepare_exit_test(&self) -> impl FnOnce() -> Result<u16, ExitTestError> + Send + use<> {
         self.exit_test_for(EXIT_TEST_URL)
+    }
+
+    // Explicit diagnostics use fixed targets only. Never submit a browsing
+    // destination to a second resolver, and never fall back to DIRECT.
+    pub fn prepare_diagnosis(
+        &self,
+    ) -> Result<impl FnOnce() -> crate::model::Connectivity + Send + use<>> {
+        let auth = self.prepare_node_check()?;
+        let google = self.prepare_exit_test();
+        let other = self.exit_test_for("https://cp.cloudflare.com/generate_204");
+        let dns = self.tun.then(|| {
+            [("A", 1), ("AAAA", 28)].map(|(kind, rr)| {
+                (
+                    self.request(reqwest::Method::GET, "/dns/query")
+                        .timeout(Duration::from_secs(4))
+                        .query(&[("name", "www.google.com"), ("type", kind)]),
+                    rr,
+                )
+            })
+        });
+        Ok(move || {
+            if auth().is_err() {
+                return Default::default();
+            }
+            let dns = dns.map(|pair| {
+                pair.map(|(request, rr)| {
+                    let reply: Value = request.send().ok()?.error_for_status().ok()?.json().ok()?;
+                    if reply["Status"] != 0 {
+                        return None;
+                    }
+                    Some(
+                        reply["Answer"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|entry| entry["type"] == rr)
+                            .count(),
+                    )
+                })
+            });
+            crate::model::Connectivity {
+                authenticated: true,
+                dns,
+                https: [google().ok(), other().ok()],
+            }
+        })
     }
 
     fn exit_test_for(
@@ -488,7 +562,7 @@ impl Core {
 
     fn read_stats(&self, timeout: Duration) -> Result<Stats> {
         let json: Value = self
-            .request(reqwest::Method::GET, "/connections")
+            .request(reqwest::Method::GET, "/connections?drain=true")
             .timeout(timeout)
             .send()?
             .error_for_status()?
@@ -512,7 +586,16 @@ impl Core {
             .flatten()
             .collect();
         active.sort_unstable_by_key(|v| std::cmp::Reverse(v["start"].as_str().unwrap_or_default()));
-        let items = active.into_iter().filter_map(connection).collect();
+        let closed = json["closed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(connection);
+        let items = active
+            .into_iter()
+            .filter_map(connection)
+            .chain(closed)
+            .collect();
         Ok((up, down, items))
     }
 
@@ -670,7 +753,22 @@ fn connection(item: &Value) -> Option<Connection> {
         exit,
         uploaded: item["upload"].as_u64().unwrap_or_default(),
         downloaded: item["download"].as_u64().unwrap_or_default(),
-        active: true,
+        active: !item["durationMs"].is_number(),
+        duration_ms: item["durationMs"].as_u64(),
+        failure_count: 1,
+        config_epoch: 0,
+        dial_epoch: item["dialEpoch"].as_u64().unwrap_or_default(),
+        failure: match item["failure"].as_str().unwrap_or_default() {
+            "" => None,
+            "timeout" => Some("连接超时"),
+            "dns" => Some("DNS 解析失败"),
+            "refused" => Some("连接被拒绝"),
+            "reset" => Some("连接重置"),
+            "unreachable" => Some("网络不可达"),
+            "tls" => Some("TLS 握手失败"),
+            "canceled" => Some("已取消"),
+            _ => Some("连接失败"),
+        },
         host: host.into(),
         ip: ip.into(),
         process: process.into(),

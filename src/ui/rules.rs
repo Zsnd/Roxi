@@ -268,6 +268,20 @@ impl UiState {
                 .clearable()
                 .w_fill();
             if ui
+                .button("预演")
+                .outline()
+                .tooltip("按当前生效规则查询域名，无需访问目标")
+                .disabled(
+                    state.busy
+                        || self.query.trim().is_empty()
+                        || !state.connected
+                        || settings.policy != Policy::Rule,
+                )
+                .clicked()
+            {
+                send(Action::PreviewRoute(self.query.trim().to_lowercase()));
+            }
+            if ui
                 .button("添加规则")
                 .primary()
                 .icon(Icon::Plus)
@@ -278,6 +292,23 @@ impl UiState {
             }
         });
         let query = self.query.trim().to_lowercase();
+        if let Some((host, result)) = &state.route_preview
+            && host == &query
+        {
+            ui.card().rounded(14).p(CARD_PADDING).gap(5).children(|ui| {
+                ui.text(format!(
+                    "域名预演 · {}",
+                    state.active_rules.as_deref().unwrap_or("当前规则")
+                ))
+                .font_medium();
+                for line in result.lines() {
+                    ui.text(line).text_sm().w_fill().selectable();
+                }
+                ui.text("未查询 DNS，未评估应用和目标 IP 规则")
+                    .text_sm()
+                    .muted();
+            });
+        }
         let mut rows: Vec<_> = settings
             .rules
             .iter()

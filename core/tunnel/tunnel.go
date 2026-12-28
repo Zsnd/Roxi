@@ -478,6 +478,7 @@ func handleUDPConn(packet C.PacketAdapter) {
 
 			_ = preHandleMetadata(metadata) // error was pre-checked
 
+			attempt := statistic.DefaultManager.BeginRoxiDial()
 			proxy, rule, err := resolveMetadata(metadata)
 			if err != nil {
 				log.Warnln("[UDP] Parse metadata failed: %s", err.Error())
@@ -493,6 +494,7 @@ func handleUDPConn(packet C.PacketAdapter) {
 				logMetadataErr(metadata, rule, proxy, err)
 			})
 			if err != nil {
+				attempt.Failed(metadata, rule, proxy.Name(), err)
 				return nil, nil, err
 			}
 			logMetadata(metadata, rule, rawPc)
@@ -573,6 +575,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 		}()
 	}
 
+	attempt := statistic.DefaultManager.BeginRoxiDial()
 	proxy, rule, err := resolveMetadata(metadata)
 	if err != nil {
 		log.Warnln("[Metadata] parse failed: %s", err.Error())
@@ -655,15 +658,16 @@ func handleTCPConn(connCtx C.ConnContext) {
 		})
 	}
 	if err != nil {
+		attempt.Failed(metadata, rule, proxy.Name(), err)
 		return
 	}
 	logMetadata(metadata, rule, remoteConn)
 
-	tracker := statistic.NewTCPTracker(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true)
+	tracker := statistic.NewRoxiRelayTracker(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen))
+	defer tracker.FinishRoxi()
 	remoteConn = tracker
 	if flow != nil {
 		flow.remember(tracker.Info())
-		defer tracker.FinishRoxi()
 	}
 	defer func(remoteConn C.Conn) {
 		_ = remoteConn.Close()

@@ -464,6 +464,13 @@ fn run(smoke: bool) -> Result<()> {
 }
 fn main() -> std::process::ExitCode {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--proxy-guard") {
+        return if args.len() == 1 && platform::run_proxy_guard().is_ok() {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
     if args.iter().any(|arg| arg == "--soak-test") {
         return match soak::duration(&args).and_then(soak::run) {
             Ok(()) => std::process::ExitCode::SUCCESS,

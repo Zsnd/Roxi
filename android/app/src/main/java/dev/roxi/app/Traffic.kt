@@ -100,9 +100,21 @@ class Counters(raw:String?=null) {
     }
 }
 
-fun recent(json:JSONObject,history:List<Flow>):List<Flow> {
-    val active=LinkedHashMap<String,Flow>()
-    val rows=json.optJSONArray("connections")?:JSONArray()
+internal fun failureLabel(code:String)=when(code){
+    ""->""
+    "timeout"->"连接超时"
+    "dns"->"DNS 解析失败"
+    "refused"->"连接被拒绝"
+    "reset"->"连接被重置"
+    "unreachable"->"网络不可达"
+    "tls"->"TLS 握手失败"
+    "canceled"->"已取消"
+    else->"连接失败"
+}
+
+private fun flows(rows:JSONArray?,live:Boolean,epoch:Long,open:Map<String,Flow>):Map<String,Flow> {
+    val result=LinkedHashMap<String,Flow>()
+    if(rows==null)return result
     for(i in 0 until rows.length()){
         val v=rows.optJSONObject(i)?:continue
         val m=v.optJSONObject("metadata")?:continue
@@ -119,9 +131,34 @@ fun recent(json:JSONObject,history:List<Flow>):List<Flow> {
             else->payload.ifEmpty{"其他"}
         }
         val id=v.optString("id")
-        active[id]=Flow(id,target,app,m.optString("network").uppercase(Locale.ROOT),exit,rule,v.optLong("upload"),v.optLong("download"),true)
+        if(id.isEmpty())continue
+        result[id]=Flow(id,target,app,m.optString("network").uppercase(Locale.ROOT),exit,rule,v.optLong("upload"),v.optLong("download"),
+            live,v.optLong("durationMs",-1),failureLabel(v.optString("failure")),open[id]?.epoch?:epoch,
+            ruleType=v.optString("rule"),dialEpoch=v.optLong("dialEpoch"))
     }
-    val result=active.values.toMutableList()
-    history.asSequence().filter{it.id !in active}.take(80).map{if(it.active)it.copy(active=false) else it}.forEach(result::add)
-    return result.take(400)
+    return result
+}
+
+private fun Flow.repeats(other:Flow)=failure.isNotEmpty() && failure==other.failure &&
+    epoch==other.epoch && dialEpoch==other.dialEpoch && target==other.target && app==other.app && network==other.network &&
+    exit==other.exit && rule==other.rule && ruleType==other.ruleType
+
+fun recent(json:JSONObject,history:List<Flow>,epoch:Long=0):List<Flow> {
+    // Keep the original policy epoch for sockets that outlive a hot update.
+    val open=history.filter{it.active}.associateBy{it.id}
+    val active=flows(json.optJSONArray("connections"),true,epoch,open)
+    val closed=flows(json.optJSONArray("closed"),false,epoch,open)
+    val live=active.values.filterNot{it.id in closed}
+    val ended=closed.values.asSequence()+history.asSequence().filter{it.id !in active && it.id !in closed}
+    val groups=mutableListOf<Flow>()
+    for(row in ended){
+        val latest=groups.lastOrNull()
+        if(latest!=null && latest.repeats(row)){
+            groups[groups.lastIndex]=latest.copy(attempts=latest.attempts+row.attempts)
+        }else{
+            if(groups.size==80)break
+            groups.add(if(row.active)row.copy(active=false) else row)
+        }
+    }
+    return (live+groups).take(400)
 }

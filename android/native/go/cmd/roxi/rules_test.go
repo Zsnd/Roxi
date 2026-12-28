@@ -34,6 +34,16 @@ func TestValidateSnapshot(t *testing.T) {
 	if validateRules(dir) {
 		t.Fatal("legacy snapshot without Google accepted")
 	}
+	wrong, err := os.ReadFile(filepath.Join(root, "github.mrs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "google.mrs"), wrong, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if validateRules(dir) {
+		t.Fatal("structurally valid list without required Google routes accepted")
+	}
 	google, err := os.ReadFile(filepath.Join(root, "google.mrs"))
 	if err != nil {
 		t.Fatal(err)

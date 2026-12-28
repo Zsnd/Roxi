@@ -31,6 +31,8 @@ type TrackerInfo struct {
 	ProviderChain C.Chain      `json:"providerChains"`
 	Rule          string       `json:"rule"`
 	RulePayload   string       `json:"rulePayload"`
+	DialEpoch     uint64       `json:"dialEpoch,omitempty"`
+	recentEpoch   uint64
 }
 
 // Resolve once when the tracker is attached. Chain.Last is the leaf at
@@ -39,6 +41,7 @@ func (m *Manager) countFrom(info *TrackerInfo, enabled bool) exit {
 	if !enabled || info.Metadata.Type == C.INNER {
 		return exitExcluded
 	}
+	info.recentEpoch = m.recent.epoch()
 	route := exitOther
 	switch info.Chain.Last() {
 	case "HY2":
@@ -61,6 +64,7 @@ type tcpTracker struct {
 	manager  *Manager
 	route    exit
 	delivery *deliveryMeter
+	relay    bool
 }
 
 func (tt *tcpTracker) ID() string {
@@ -121,13 +125,18 @@ func (tt *tcpTracker) UnwrapWriter() (io.Writer, []N.CountFunc) {
 // FinishRoxi runs once the relay has joined both copy loops. Close can
 // happen concurrently with the final zero-copy read accounting callback.
 func (tt *tcpTracker) FinishRoxi() {
+	if tt.relay {
+		tt.manager.Leave(tt)
+	}
 	if tt.delivery != nil {
 		tt.delivery.close()
 	}
 }
 
 func (tt *tcpTracker) Close() error {
-	tt.manager.Leave(tt)
+	if !tt.relay {
+		tt.manager.Leave(tt)
+	}
 	return tt.Conn.Close()
 }
 
@@ -136,11 +145,22 @@ func (tt *tcpTracker) Upstream() any {
 }
 
 func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool) *tcpTracker {
+	return newTCPTracker(conn, manager, metadata, rule, uploadTotal, downloadTotal, pushToManager, false)
+}
+
+// NewRoxiRelayTracker keeps counting until both relay directions have joined.
+// The caller must defer FinishRoxi immediately, even for non-adaptive flows.
+func NewRoxiRelayTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64) *tcpTracker {
+	return newTCPTracker(conn, manager, metadata, rule, uploadTotal, 0, true, true)
+}
+
+func newTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool, relay bool) *tcpTracker {
 	metadata.RemoteDst = conn.RemoteDestination()
 
 	t := &tcpTracker{
 		Conn:    conn,
 		manager: manager,
+		relay:   relay,
 		TrackerInfo: &TrackerInfo{
 			UUID:          utils.NewUUIDV4(),
 			Start:         time.Now(),

@@ -15,6 +15,7 @@ use tempfile::TempDir;
 mod handoff;
 mod package;
 mod release;
+mod signature;
 pub(crate) use package::{FILES, exists, extract, pin, replace, self_test};
 
 pub(crate) struct Prepared {
@@ -155,6 +156,6 @@ fn product_version(exe: &Path) -> Result<[u16; 3]> {
     }
 }
 
-pub(crate) use handoff::handle_helper;
+pub(crate) use handoff::{handle_helper, parent_pid};
 #[cfg(test)]
 mod tests;

@@ -9,6 +9,7 @@ import org.json.JSONObject
 data class Provider(val id:String,val path:String,val proxy:Boolean,val title:String)
 
 object Policy {
+    const val TUN_MTU=1500
     val sources = listOf(
         Provider("google","geosite/google",true,"Google"),
         Provider("cn-domain","geosite/cn",false,"国内域名"),
@@ -70,6 +71,19 @@ object Policy {
         add(if(mode==Mode.DIRECT)"MATCH,DIRECT" else "MATCH,HY2")
     }
 
+    fun physicalDns(systemDns:List<String>)=systemDns.filter{
+        it.isNotBlank() && '%' !in it && it!="198.18.0.2" && !it.startsWith("fdfe:dcba:9876:")
+    }.distinct().ifEmpty{listOf("223.5.5.5","119.29.29.29")}
+
+    fun routing(profile:Profile,dir:File):JSONObject {
+        val providers=JSONObject()
+        if(profile.mode==Mode.RULE) sources.forEach { s->
+            providers.put(s.id,JSONObject().put("type","file").put("format","mrs").put("behavior",if(s.id=="cn-ip")"ipcidr" else "domain")
+                .put("path",File(dir,s.id+".mrs").absolutePath))
+        }
+        return JSONObject().put("rule-providers",providers).put("rules",JSONArray(lines(profile.mode,profile.rules)))
+    }
+
     fun config(profile:Profile,dir:File,port:Int,token:String,systemDns:List<String>,directIpv4Only:Boolean=false):JSONObject {
         val n=Profiles.validate(requireNotNull(profile.node))
         val outbound=JSONObject().put("type","hysteria2").put("name","HY2").put("server",n.host)
@@ -79,13 +93,7 @@ object Policy {
         if(n.pin.isNotEmpty()) outbound.put("fingerprint",n.pin)
         if(n.up.isNotEmpty()) outbound.put("up",n.up)
         if(n.down.isNotEmpty()) outbound.put("down",n.down)
-        val providers=JSONObject()
-        if(profile.mode==Mode.RULE) sources.forEach { s->
-            providers.put(s.id,JSONObject().put("type","file").put("format","mrs").put("behavior",if(s.id=="cn-ip")"ipcidr" else "domain")
-                .put("path",File(dir,s.id+".mrs").absolutePath))
-        }
-        val physical=JSONArray(systemDns.filter{it.isNotBlank() && '%' !in it && it!="198.18.0.2" && !it.startsWith("fdfe:dcba:9876:")}
-            .map{if(':' in it)"[$it]:53" else it}.ifEmpty{listOf("223.5.5.5","119.29.29.29")})
+        val physical=JSONArray(physicalDns(systemDns).map{if(':' in it)"[$it]:53" else it})
         val local=JSONObject()
         lan.forEach{local.put("+.$it",physical)}
         val nameservers=if(profile.mode==Mode.DIRECT)physical else JSONArray().put("https://1.1.1.1/dns-query#HY2")
@@ -95,15 +103,14 @@ object Policy {
             .put("default-nameserver",physical).put("direct-nameserver",physical).put("proxy-server-nameserver",physical)
             .put("nameserver-policy",local).put("use-hosts",true)
         val tun=JSONObject().put("enable",true).put("stack","gvisor").put("auto-route",false)
-            .put("auto-detect-interface",false).put("strict-route",false).put("mtu",1500)
+            .put("auto-detect-interface",false).put("strict-route",false).put("mtu",TUN_MTU)
             .put("inet6-address",JSONArray().put("fdfe:dcba:9876::1/126"))
             .put("dns-hijack",JSONArray().put("any:53").put("tcp://any:53"))
-        val cfg=JSONObject().put("mode","rule").put("log-level","silent").put("ipv6",true).put("allow-lan",false)
+        val cfg=routing(profile,dir).put("mode","rule").put("log-level","silent").put("ipv6",true).put("allow-lan",false)
             .put("roxi-direct-ipv4-only",directIpv4Only)
             .put("external-controller","127.0.0.1:$port").put("secret",token).put("find-process-mode","always")
             .put("geo-auto-update",false).put("dns",dns).put("tun",tun).put("proxies",JSONArray().put(outbound))
             .put("profile",JSONObject().put("store-selected",false).put("store-fake-ip",false))
-            .put("rule-providers",providers).put("rules",JSONArray(lines(profile.mode,profile.rules)))
         if(n.pin.isBlank() && n.ca.isNotEmpty()) cfg.put("tls",JSONObject().put("custom-certifactes",JSONArray().put(n.ca)))
         return cfg
     }

@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub fn trial(dir: &Path, settings: &Settings, cancel: &dyn Fn() -> bool) -> Result<Core> {
     checked_core(dir, settings, Listener::Configured, cancel)
@@ -34,13 +35,14 @@ fn checked_core(
 }
 
 enum ActiveCapture {
-    System(platform::ProxySnapshot),
+    System(Box<platform::ProxySnapshot>, platform::ProxyGuard),
     Tun,
 }
 
 pub struct Session {
     pub core: Core,
     capture: ActiveCapture,
+    routes: platform::RouteWatch,
     dir: PathBuf,
     released: bool,
 }
@@ -53,6 +55,7 @@ impl Session {
         Self {
             core,
             capture: ActiveCapture::Tun,
+            routes: Default::default(),
             dir: dir.to_owned(),
             released: true,
         }
@@ -81,8 +84,9 @@ impl Session {
                         ensure!(!cancelled(), "已取消连接");
                     }
                     ensure!(checked.alive(), "核心已停止");
-                    let snapshot = platform::enable_proxy(dir, checked.port(), proxy_access)?;
-                    Ok((checked, ActiveCapture::System(snapshot)))
+                    let (snapshot, guard) =
+                        platform::enable_proxy(dir, checked.port(), proxy_access)?;
+                    Ok((checked, ActiveCapture::System(Box::new(snapshot), guard)))
                 }
                 Capture::Tun => {
                     checked.stop();
@@ -102,7 +106,10 @@ impl Session {
         let (core, capture) = match activated {
             Ok(core) => core,
             Err(e) => {
-                if platform::recovery_pending(dir)
+                // Proxy acquisition rolls itself back with the exact snapshot
+                // it wrote. A replacement record cannot authorize recovery.
+                if settings.capture == Capture::Tun
+                    && platform::recovery_pending(dir)
                     && let Err(err) = platform::recover(dir)
                 {
                     bail!("{e}。网络恢复失败，请点修复网络。{err}");
@@ -113,14 +120,19 @@ impl Session {
         let session = Self {
             core,
             capture,
+            routes: platform::RouteWatch::subscribe(),
             dir: dir.to_owned(),
             released: false,
         };
         ensure!(!cancelled(), "已取消连接");
         Ok(session)
     }
+    pub fn network_check_due(&mut self, now: Instant, scheduled: bool) -> bool {
+        self.routes.due(now, scheduled)
+    }
     pub fn check_ownership(&self) -> Result<()> {
-        if let ActiveCapture::System(proxy) = &self.capture {
+        if let ActiveCapture::System(proxy, guard) = &self.capture {
+            ensure!(guard.alive(), "代理恢复进程已退出，正在停止接管");
             proxy.check_ownership(&self.dir)?;
         } else {
             ensure!(
@@ -146,8 +158,13 @@ impl Session {
             self.core.stop();
             self.released = true;
         };
-        match &self.capture {
-            ActiveCapture::System(proxy) => proxy.release(&self.dir, retire),
+        match &mut self.capture {
+            ActiveCapture::System(proxy, guard) => {
+                let message = proxy.release(&self.dir, retire)?;
+                // Close the helper's executable mapping before an upgrade can start.
+                guard.stop()?;
+                Ok(message)
+            }
             ActiveCapture::Tun => {
                 retire();
                 platform::recover(&self.dir)

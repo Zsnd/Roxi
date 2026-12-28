@@ -25,6 +25,14 @@ func MobileController(secret string) *http.Server {
 	r.Get("/version", version)
 	r.Get("/configs", getConfigs)
 	r.Get("/connections", getConnections)
+	// Only the fixed diagnostic target may use the default resolver.
+	r.Get("/dns/query", func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.RawQuery != "name=www.google.com&type=A" {
+			http.NotFound(w, req)
+			return
+		}
+		queryDNS(w, req)
+	})
 	r.Route("/proxies/{name}", func(r chi.Router) {
 		r.Use(parseProxyName, findProxyByName)
 		r.Use(func(next http.Handler) http.Handler {
@@ -40,6 +48,7 @@ func MobileController(secret string) *http.Server {
 		r.Get("/delay", getProxyDelay)
 		r.Post("/handshake", checkRoxiNode)
 		r.Post("/route-test", checkRoxiTarget)
+		r.Post("/rule-preview", previewRoxiDomain)
 		r.Put("/route-choices", updateRoxiChoices)
 		r.Get("/route-observations", getRoxiObservations)
 	})

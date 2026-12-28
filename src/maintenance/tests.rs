@@ -52,6 +52,19 @@ fn diagnostics_export_only_allowlisted_fields_and_match_preview() -> Result<()> 
     };
     state.last_error = Some(classify(&state.message));
     state.error = false;
+    state.route_preview = Some(("visited.example.org".into(), "SecretRoute".into()));
+    for _ in 0..20 {
+        state.record("网络已变化");
+        state.record("网络已变化");
+        state.record("规则加载成功");
+    }
+    assert_eq!(state.timeline.len(), 32);
+    assert_eq!(state.timeline[0].1, "网络已变化");
+    state.connectivity = Some(crate::model::Connectivity {
+        authenticated: true,
+        dns: Some([Some(1), None]),
+        https: [None, Some(29)],
+    });
     let preview = diagnostics(&state);
     for item in [
         "Roxi",
@@ -63,6 +76,9 @@ fn diagnostics_export_only_allowlisted_fields_and_match_preview() -> Result<()> 
         "01234567",
         "8b754943",
         "加载失败",
+        "+0 秒　网络已变化",
+        "A 1 条 · AAAA 查询失败",
+        "Google 未通过 · Cloudflare 29 ms",
     ] {
         assert!(preview.contains(item), "missing {item}");
     }
