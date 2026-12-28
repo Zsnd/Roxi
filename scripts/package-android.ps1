@@ -29,6 +29,7 @@ $revision = '8b7549438a0fcd7d7c925b1d7fc0351402774eb6'
 $licenseRevision = '1c2632157e3aa3e80c66d0ac74a9bc620a61e18d'
 $gpl = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
 $rules = [ordered]@{
+    'google.mrs'       = @('geosite/google',       'bbe551351d6cc3e134d461dc50293f636a32c843b3324d2da30745e1eda661a3')
     'cn-domain.mrs'    = @('geosite/cn',           '85e0713db039749e60644a20be14c02aef650b97178bde7a0625be16c324822e')
     'microsoft-cn.mrs' = @('geosite/microsoft@cn', 'ba61438136448454859e2eda5e1c0500a2415e6f794c4b0cdc35d2353b0bc009')
     'apple-cn.mrs'     = @('geosite/apple-cn',     'ec2428b5d5b56b235631305d605b4007bf7532d67fe264391587826b89f0de19')
@@ -70,16 +71,17 @@ function Initialize-AndroidAssets {
     @"
 Roxi Android $version, arm64-v8a.
 https://github.com/Zsnd/Roxi/tree/v$version
-Mihomo v1.19.36-roxi.4, modified for Android on 2026-12-27.
+Mihomo v1.19.36-roxi.4, modified for Android on 2026-12-28.
 Changes include VpnService integration, per-exit accounting, adaptive routing,
-uplink-aware DIRECT address selection and fast failure for unreachable IPv6.
+uplink-aware DIRECT address selection, fast failure for unreachable IPv6,
+and validation of Google alongside the other bundled rule sets.
 Build from the matching Roxi source tree using scripts/build-android-core.ps1,
 the core/ and android/native/go/ overlays, and android/BUILD.md.
 https://github.com/MetaCubeX/mihomo/tree/v1.19.36
 https://github.com/MetaCubeX/mihomo/blob/v1.19.36/LICENSE
 See Mihomo-LICENSE.txt.
 
-MetaCubeX meta-rules-dat, seven bundled MRS rule sets.
+MetaCubeX meta-rules-dat, $($rules.Count) bundled MRS rule sets.
 https://github.com/MetaCubeX/meta-rules-dat/tree/$revision
 https://github.com/MetaCubeX/meta-rules-dat/blob/$licenseRevision/LICENSE
 See Rules-LICENSE.txt.

@@ -67,7 +67,8 @@ try {
         $options = @('-tags', 'with_gvisor,cmfa', '-mod=readonly', '-buildvcs=false', '-trimpath')
         if (!$SkipTests -or $TestOnly) {
             $env:ROXI_TEST_RULES = Join-Path $root 'android/app/src/main/assets/rules'
-            if (!(Test-Path -LiteralPath "$env:ROXI_TEST_RULES/cn-domain.mrs")) {
+            if (!(Test-Path -LiteralPath "$env:ROXI_TEST_RULES/cn-domain.mrs") -or
+                !(Test-Path -LiteralPath "$env:ROXI_TEST_RULES/google.mrs")) {
                 $env:ROXI_TEST_RULES = Join-Path $root 'runtime'
             }
             & $go test @options -count=1 ./cmd/roxi

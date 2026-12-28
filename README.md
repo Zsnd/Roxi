@@ -7,7 +7,7 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>v1.0.5</strong> ·
+  <strong>源码 v1.0.6</strong> · 下载 v1.0.5 ·
   <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-windows-x64-setup.exe">Windows 安装版</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-windows-x64.zip">Windows 便携版</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/download/v1.0.5/Roxi-1.0.5-android-arm64.apk">Android APK</a> ·
@@ -23,7 +23,7 @@
 | 节点配置 | 手动填写、粘贴 `hy2://` 或 `hysteria2://` 链接、导入客户端 YAML |
 | 分流模式 | 按规则、全局代理、全部直连 |
 | 手动规则 | 精确域名、通配符、域名后缀、单个 IP、CIDR 网段、应用 |
-| 远程规则 | 内置七份 [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 规则，每日检查或手动更新，校验失败保留旧版 |
+| 远程规则 | 内置八份 [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 规则，每日检查或手动更新，校验失败保留旧版 |
 | 自适应分流（实验） | 自动评估未命中的 TCP 连接，记住直连选择，持续低速时复核 |
 | 延迟检测 | 节点 Ping 测到服务器的往返时间，出口请求测经 HY2 访问测试网站的耗时 |
 | 连接查询 | 按目标、应用、命中规则、出口和 TCP/UDP 筛选，查看每条连接的上下行流量 |
@@ -46,7 +46,7 @@
 
 **接管**决定哪些连接进入 Roxi。Windows 系统代理只覆盖遵循该设置的应用。需要接管其他程序或 UDP 时可选实验性的 TUN。「全部直连」仍会接管流量，点「停止」才会解除接管。
 
-**按规则**依次检查本机与内网保护、手动规则、远程规则。都未命中时默认走 HY2，只有符合条件的 TCP 连接才会自动评估直连。Roxi 分别比较网页等待时间和下载速度，后续新连接可以换路，正在进行的下载保持原出口。
+**按规则**依次检查本机与内网保护、手动规则、远程规则。远程规则先匹配 Google 域名并走代理，再判断国内域名直连，使 Google Play 获取下载地址和下载应用时使用同一出口。都未命中时默认走 HY2，只有符合条件的 TCP 连接才会自动评估直连。Roxi 分别比较网页等待时间和下载速度，后续新连接可以换路，正在进行的下载保持原出口。
 
 直连试用会让目标看到你的公网 IP。必须走代理的目标请添加手动代理规则。Roxi 没有系统级断网保护。
 

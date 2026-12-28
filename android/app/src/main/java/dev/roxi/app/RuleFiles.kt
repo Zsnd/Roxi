@@ -20,28 +20,16 @@ import org.json.JSONObject
 
 data class Snapshot(val folder:File,val title:String)
 
-class RuleFiles(private val app:Context,val home:File) {
-    private val dir=File(home,"rules").apply{ mkdirs() }
-    private val prefs=app.getSharedPreferences("rules",Context.MODE_PRIVATE)
-    private val shaPattern=Regex("[a-f0-9]{40}")
-    private val zone=ZoneId.of("Asia/Shanghai")
-    private val repo="https://api.github.com/repos/MetaCubeX/meta-rules-dat"
-    private fun valid(folder:File)=folder.isDirectory && Native.validateRules(folder.absolutePath)
+private val shaPattern=Regex("[a-f0-9]{40}")
 
-    fun load():Snapshot {
-        val saved=prefs.getString("active","").orEmpty()
-        if(saved.matches(shaPattern) && valid(File(dir,saved)))
-            return Snapshot(File(dir,saved),prefs.getString("title",saved.take(8)).orEmpty())
-        return Snapshot(install("builtin"){s->app.assets.open("rules/"+s.id+".mrs").use{it.readBytes()}},"内置")
+internal class RuleSnapshots(private val dir:File,private val valid:(File)->Boolean) {
+    @Synchronized fun load(saved:String,title:String,builtin:(Provider)->ByteArray):Snapshot {
+        if(saved.matches(shaPattern) && valid(File(dir,saved)))return Snapshot(File(dir,saved),title)
+        return Snapshot(install("builtin",builtin),"内置")
     }
 
-    fun due(now:Instant=Instant.now()):Boolean {
-        val local=now.atZone(zone).minusHours(6).minusMinutes(35)
-        val day=local.toLocalDate().toString()
-        return prefs.getString("day","")!=day && now.epochSecond-prefs.getLong("attempt",0)>=1800
-    }
-
-    private fun install(name:String,get:(Provider)->ByteArray):File {
+    @Synchronized fun install(name:String,get:(Provider)->ByteArray):File {
+        require(name=="builtin" || name.matches(shaPattern))
         val target=File(dir,name)
         if(valid(target))return target
         val temp=File(dir,"incoming-$name")
@@ -58,6 +46,31 @@ class RuleFiles(private val app:Context,val home:File) {
             return target
         }finally{if(temp.exists())temp.deleteRecursively()}
     }
+}
+
+class RuleFiles(private val app:Context,val home:File) {
+    private val dir=File(home,"rules").apply{ mkdirs() }
+    private val prefs=app.getSharedPreferences("rules",Context.MODE_PRIVATE)
+    private val zone=ZoneId.of("Asia/Shanghai")
+    private val repo="https://api.github.com/repos/MetaCubeX/meta-rules-dat"
+    private val snapshots=RuleSnapshots(dir){it.isDirectory && Native.validateRules(it.absolutePath)}
+
+    fun load():Snapshot {
+        val saved=prefs.getString("active","").orEmpty()
+        val title=prefs.getString("title",saved.take(8)).orEmpty()
+        val current=snapshots.load(saved,title){s->app.assets.open("rules/"+s.id+".mrs").use{it.readBytes()}}
+        if(saved.isNotEmpty() && current.folder.name=="builtin"){
+            // Discard the old snapshot's daily check once. A failed retry still observes the cooldown.
+            prefs.edit {remove("active");remove("title");remove("day");remove("attempt")}
+        }
+        return current
+    }
+
+    fun due(now:Instant=Instant.now()):Boolean {
+        val local=now.atZone(zone).minusHours(6).minusMinutes(35)
+        val day=local.toLocalDate().toString()
+        return prefs.getString("day","")!=day && now.epochSecond-prefs.getLong("attempt",0)>=1800
+    }
 
     fun fetch():Snapshot {
         prefs.edit {putLong("attempt",Instant.now().epochSecond)}
@@ -66,7 +79,7 @@ class RuleFiles(private val app:Context,val home:File) {
         require(hash.matches(shaPattern))
         val date=Instant.parse(commit.getJSONObject("commit").getJSONObject("committer").getString("date"))
             .atZone(zone).toLocalDate()
-        val path=install(hash){s->
+        val path=snapshots.install(hash){s->
             val file="geo/"+s.path+".mrs"
             runCatching {download("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$hash/$file",true)}
                 .getOrElse{download("$repo/contents/$file?ref=$hash",true)}

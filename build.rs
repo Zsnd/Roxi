@@ -118,6 +118,19 @@ fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     let out = env::var_os("OUT_DIR").unwrap();
     let out = Path::new(&out);
+    // Keep the ZIP compatible with existing updaters. Fresh checkouts can
+    // still run tests without a prepared runtime. Empty data fails validation.
+    let google = "runtime/google.mrs";
+    println!("cargo:rerun-if-changed={google}");
+    let bytes = match fs::read(google) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("cargo:warning=Run scripts/prepare-core.ps1 before using the Windows client");
+            Vec::new()
+        }
+        Err(e) => panic!("Cannot read {google}: {e}"),
+    };
+    fs::write(out.join("google.mrs"), bytes).unwrap();
     let path = out.join("roxi.ico");
     fs::write(&path, icon(out)).unwrap();
     winresource::WindowsResource::new()

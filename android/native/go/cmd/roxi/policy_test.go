@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 // Full Android Policy.config fixture, including file names, address rules and
@@ -74,7 +77,8 @@ func TestAndroidPolicy(t *testing.T) {
             "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve","IP-CIDR,192.168.0.0/16,DIRECT,no-resolve","IP-CIDR,224.0.0.0/4,DIRECT,no-resolve",
             "IP-CIDR,255.255.255.255/32,DIRECT,no-resolve","IP-CIDR6,::/128,DIRECT,no-resolve","IP-CIDR6,::1/128,DIRECT,no-resolve",
             "IP-CIDR6,fe80::/10,DIRECT,no-resolve","IP-CIDR6,fc00::/7,DIRECT,no-resolve","IP-CIDR6,ff00::/8,DIRECT,no-resolve",
-            "RULE-SET,cn-domain,DIRECT","RULE-SET,microsoft-cn,DIRECT","RULE-SET,apple-cn,DIRECT",
+            "DOMAIN,manual.googleapis.cn,DIRECT",
+            "RULE-SET,google,HY2","RULE-SET,cn-domain,DIRECT","RULE-SET,microsoft-cn,DIRECT","RULE-SET,apple-cn,DIRECT",
             "RULE-SET,gfw,HY2","RULE-SET,openai,HY2","RULE-SET,github,HY2","RULE-SET,cn-ip,DIRECT,no-resolve","MATCH,HY2"]}`
 	var fields map[string]any
 	if err = json.Unmarshal([]byte(payload), &fields); err != nil {
@@ -97,5 +101,25 @@ func TestAndroidPolicy(t *testing.T) {
 	defer stop()
 	if code := start(profile, dir, -1, nil); code != 0 {
 		t.Fatalf("start: %d", code)
+	}
+	for _, test := range []struct{ host, payload, exit string }{
+		{"services.googleapis.cn", "google", "HY2"},
+		{"play-apps-download.xn--ngstr-lra8j.com", "google", "HY2"},
+		{"maps.googleapis.cn", "google", "HY2"},
+		{"play.googleapis.com", "google", "HY2"},
+		{"manual.googleapis.cn", "manual.googleapis.cn", "DIRECT"},
+		{"example.cn", "cn-domain", "DIRECT"},
+	} {
+		m := &C.Metadata{Host: test.host, NetWork: C.TCP, DstPort: 443}
+		var payload, exit string
+		for _, rule := range tunnel.Rules() {
+			if hit, target := rule.Match(m, C.RuleMatchHelper{}); hit {
+				payload, exit = rule.Payload(), target
+				break
+			}
+		}
+		if payload != test.payload || exit != test.exit {
+			t.Errorf("%s: got %s via %s, want %s via %s", test.host, payload, exit, test.payload, test.exit)
+		}
 	}
 }
