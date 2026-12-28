@@ -48,7 +48,7 @@ func validProviders(providers map[string]map[string]any, home string) bool {
 }
 
 var ruleFiles = map[string]P.RuleBehavior{
-	"cn-domain": P.Domain, "microsoft-cn": P.Domain, "apple-cn": P.Domain,
+	"google": P.Domain, "cn-domain": P.Domain, "microsoft-cn": P.Domain, "apple-cn": P.Domain,
 	"gfw": P.Domain, "openai": P.Domain, "github": P.Domain, "cn-ip": P.IPCIDR,
 }
 

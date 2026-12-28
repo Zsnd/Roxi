@@ -645,6 +645,7 @@ fn connection(item: &Value) -> Option<Connection> {
     let payload = item["rulePayload"].as_str().unwrap_or_default();
     let kind = item["rule"].as_str().unwrap_or_default();
     let rule = match (kind, payload) {
+        ("RuleSet", "google") => "Google".to_owned(),
         ("RuleSet", "cn-domain") => "国内域名".to_owned(),
         ("RuleSet", "microsoft-cn") => "微软国内服务".to_owned(),
         ("RuleSet", "apple-cn") => "苹果国内服务".to_owned(),

@@ -207,6 +207,7 @@ mod tests {
         };
         for (kind, value) in [
             (RuleKind::ProcessName, "browser.exe"),
+            (RuleKind::ProcessPath, r"C:\Apps\browser.exe"),
             (RuleKind::Cidr, "2400::/20"),
             (RuleKind::Suffix, "example.org"),
             (RuleKind::Wildcard, "*.example.org"),
@@ -219,15 +220,24 @@ mod tests {
                 exit: Exit::Proxy,
             });
         }
+        s.rules.push(Rule {
+            kind: RuleKind::Domain,
+            value: "services.googleapis.cn".into(),
+            enabled: true,
+            exit: Exit::Direct,
+        });
         let list = rules(&s);
         assert_eq!(
-            &list[list.len() - 13..],
+            &list[list.len() - 16..],
             &[
                 "DOMAIN,www.example.org,HY2",
+                "DOMAIN,services.googleapis.cn,DIRECT",
                 "DOMAIN-WILDCARD,*.example.org,HY2",
                 "DOMAIN-SUFFIX,example.org,HY2",
                 "IP-CIDR6,2400::/20,HY2,no-resolve",
+                r"PROCESS-PATH,C:\Apps\browser.exe,HY2",
                 "PROCESS-NAME,browser.exe,HY2",
+                "RULE-SET,google,HY2",
                 "RULE-SET,cn-domain,DIRECT",
                 "RULE-SET,microsoft-cn,DIRECT",
                 "RULE-SET,apple-cn,DIRECT",
@@ -263,8 +273,9 @@ mod tests {
         let files = std::array::from_fn(|i| format!("{i}.mrs"));
         let cfg = build(&settings, 9091, 9092, "key", Some(files))?;
         let providers = cfg["rule-providers"].as_object().unwrap();
-        assert_eq!(providers.len(), 7);
+        assert_eq!(providers.len(), 8);
         for (i, id) in [
+            "google",
             "cn-domain",
             "microsoft-cn",
             "apple-cn",
@@ -278,7 +289,10 @@ mod tests {
         {
             let p = &providers[*id];
             assert_eq!(p["path"], format!("{i}.mrs"));
-            assert_eq!(p["behavior"], if i == 6 { "ipcidr" } else { "domain" });
+            assert_eq!(
+                p["behavior"],
+                if *id == "cn-ip" { "ipcidr" } else { "domain" }
+            );
             assert_eq!(p["format"], "mrs");
         }
         Ok(())

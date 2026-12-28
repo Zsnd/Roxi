@@ -30,7 +30,15 @@ pub(super) struct Provider {
 
 // This order also defines first-match priority. All providers come after
 // user rules and before MATCH, the only adaptive routing candidate.
-pub(super) const PROVIDERS: [Provider; 7] = [
+// Google Play's services.googleapis.cn must match Google before the .cn suffix.
+pub(super) const PROVIDERS: [Provider; 8] = [
+    Provider {
+        id: "google",
+        upstream: "geosite/google",
+        behavior: "domain",
+        exit: "HY2",
+        sha256: "bbe551351d6cc3e134d461dc50293f636a32c843b3324d2da30745e1eda661a3",
+    },
     Provider {
         id: "cn-domain",
         upstream: "geosite/cn",
@@ -152,8 +160,8 @@ impl Revision {
 }
 
 fn cache(dir: &Path) -> PathBuf {
-    // v0.3 retains its two-file manifest for rollback. Never combine a
-    // cached pair from a different commit with five packaged providers.
+    // Revision::read rejects incomplete snapshots, including the previous
+    // seven-file format. Keep v2 so upgrades can replace it atomically.
     dir.join("rules").join("v2")
 }
 
@@ -277,7 +285,12 @@ pub fn rules_version(dir: &Path) -> String {
 
 fn builtin(base: &Path) -> Result<Pack> {
     load_pack(|p| {
-        let bytes = fs::read(base.join(format!("{}.mrs", p.id)))?;
+        // Older updaters require the original ZIP file list.
+        let bytes = if p.id == "google" {
+            include_bytes!(concat!(env!("OUT_DIR"), "/google.mrs")).to_vec()
+        } else {
+            fs::read(base.join(format!("{}.mrs", p.id)))?
+        };
         ensure!(digest(&bytes) == p.sha256, "内置规则校验失败");
         Ok(bytes)
     })
@@ -321,8 +334,8 @@ fn activate(
 ) -> Result<String> {
     ensure!(hashes(&pack) == candidate.hashes, "下载的规则校验不一致");
     for (provider, data) in PROVIDERS.iter().zip(&pack) {
-        // The converter's output is named by behavior, shared by six of
-        // the providers. Isolate runs so stale output can never pass.
+        // The converter's output is named by behavior. Isolate runs so
+        // providers of the same type cannot reuse stale output.
         let test = TempDir::new_in(root)?;
         let file = format!("{}.mrs", provider.id);
         fs::write(test.path().join(&file), data)?;
@@ -510,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn old_two_file_cache_remains_intact_but_never_counts_as_seven_rules() -> Result<()> {
+    fn old_two_file_cache_remains_intact_but_is_never_activated() -> Result<()> {
         let dir = TempDir::new()?;
         let legacy_dir = dir.path().join("rules");
         fs::create_dir(&legacy_dir)?;
@@ -537,6 +550,38 @@ mod tests {
             published_utc: None,
             hashes,
         })
+    }
+
+    #[test]
+    fn seven_file_snapshot_cannot_skip_the_same_commit_upgrade() -> Result<()> {
+        let dir = TempDir::new()?;
+        let root = cache(dir.path());
+        fs::create_dir_all(&root)?;
+        let mut legacy = write_pack(&root, 2)?;
+        let utc = "2026-12-25T02:44:14Z";
+        legacy.published_utc = Some(utc.into());
+        let google = legacy.hashes.remove("google").unwrap();
+        fs::remove_file(root.join(format!("{google}.mrs")))?;
+        let path = root.join("active.json");
+        let old = serde_json::json!({"active":legacy}).to_string();
+        fs::write(&path, &old)?;
+
+        assert!(current(&root).is_none());
+        assert_eq!(last_update(dir.path()), None);
+        assert_eq!(last_publication(dir.path()), None);
+        assert!(reuse_if_current(&root, &legacy.sha, utc)?.is_none());
+        assert_eq!(fs::read_to_string(&path)?, old);
+
+        // A valid backup must supply the entire snapshot, including Google.
+        let backup = write_pack(&root, 1)?;
+        fs::write(
+            path,
+            serde_json::json!({"active":legacy,"backup":backup}).to_string(),
+        )?;
+        let (revision, pack) = current(&root).unwrap();
+        assert_eq!(revision.sha, backup.sha);
+        assert_eq!(hashes(&pack), backup.hashes);
+        Ok(())
     }
 
     #[test]
@@ -619,6 +664,20 @@ mod tests {
             hashes: hashes(&pack),
         };
         let exe = super::super::verified_exe(false)?;
+        let mut legacy = revision.clone();
+        legacy.hashes.remove("google");
+        fs::write(
+            root.join("active.json"),
+            serde_json::json!({"active":legacy}).to_string(),
+        )?;
+        let (names, fallback) = stage(dir.path(), stage_dir.path())?;
+        assert_eq!(fallback, BUILTIN);
+        assert_eq!(PROVIDERS[0].id, "google");
+        Managed::validate_mrs(&exe.exe, stage_dir.path(), "domain", &names[0])?;
+        let domains = fs::read_to_string(stage_dir.path().join("domain.check"))?;
+        for suffix in ["+.googleapis.cn", "+.xn--ngstr-lra8j.com"] {
+            assert!(domains.lines().any(|line| line == suffix), "{suffix}");
+        }
         let version = activate(&root, &exe, revision.clone(), pack.clone())?;
         let (staged, label) = stage(dir.path(), stage_dir.path())?;
         assert_eq!(label, version);

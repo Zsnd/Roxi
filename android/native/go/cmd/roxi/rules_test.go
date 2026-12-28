@@ -19,19 +19,35 @@ func TestValidateSnapshot(t *testing.T) {
 		t.Fatal("missing snapshot accepted")
 	}
 	for name := range ruleFiles {
+		if name == "google" {
+			continue
+		}
 		file := name + ".mrs"
 		buf, err := os.ReadFile(filepath.Join(root, file))
 		if err != nil {
 			t.Fatal(err)
-		}
-		if name == "cn-domain" {
-			buf = buf[:len(buf)/2]
 		}
 		if err := os.WriteFile(filepath.Join(dir, file), buf, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if validateRules(dir) {
-		t.Fatal("truncated domain set accepted")
+		t.Fatal("legacy snapshot without Google accepted")
+	}
+	google, err := os.ReadFile(filepath.Join(root, "google.mrs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "google.mrs"), google[:len(google)/2], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if validateRules(dir) {
+		t.Fatal("truncated Google set accepted")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "google.mrs"), google, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !validateRules(dir) {
+		t.Fatal("repaired snapshot rejected")
 	}
 }

@@ -17,7 +17,7 @@ android {
         applicationId = "dev.roxi.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 10005
+        versionCode = 10006
         versionName = productVersion
         ndk { abiFilters.add("arm64-v8a") }
     }

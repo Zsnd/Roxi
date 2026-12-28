@@ -10,6 +10,7 @@ data class Provider(val id:String,val path:String,val proxy:Boolean,val title:St
 
 object Policy {
     val sources = listOf(
+        Provider("google","geosite/google",true,"Google"),
         Provider("cn-domain","geosite/cn",false,"国内域名"),
         Provider("microsoft-cn","geosite/microsoft@cn",false,"微软国内服务"),
         Provider("apple-cn","geosite/apple-cn",false,"苹果国内服务"),

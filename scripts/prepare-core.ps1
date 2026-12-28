@@ -77,6 +77,7 @@ Save-Artifact 'https://www.wintun.net/builds/wintun-0.14.1.zip' '07c256185d6ee36
     @{ Name = 'wintun.dll'; Member = 'wintun/bin/amd64/wintun.dll'; Sha256 = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce' },
     @{ Name = 'Wintun-LICENSE.txt'; Member = 'wintun/LICENSE.txt'; Sha256 = '183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2' }
 )
+Save-PlainFile "$rules/geosite/google.mrs" 'bbe551351d6cc3e134d461dc50293f636a32c843b3324d2da30745e1eda661a3' 'google.mrs'
 Save-PlainFile "$rules/geosite/cn.mrs" '85e0713db039749e60644a20be14c02aef650b97178bde7a0625be16c324822e' 'cn-domain.mrs'
 Save-PlainFile "$rules/geosite/microsoft@cn.mrs" 'ba61438136448454859e2eda5e1c0500a2415e6f794c4b0cdc35d2353b0bc009' 'microsoft-cn.mrs'
 Save-PlainFile "$rules/geosite/apple-cn.mrs" 'ec2428b5d5b56b235631305d605b4007bf7532d67fe264391587826b89f0de19' 'apple-cn.mrs'
@@ -97,7 +98,7 @@ https://github.com/MetaCubeX/mihomo/tree/v1.19.36
 https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.36.tar.gz
 
 MetaCubeX meta-rules-dat at $snapshot
-geo/geosite: cn, microsoft@cn, apple-cn, gfw, openai, github
+geo/geosite: google (embedded in Roxi.exe), cn, microsoft@cn, apple-cn, gfw, openai, github
 geo/geoip: cn
 https://github.com/MetaCubeX/meta-rules-dat/tree/$snapshot
 https://github.com/MetaCubeX/meta-rules-dat/blob/$rulesLicenseRevision/LICENSE

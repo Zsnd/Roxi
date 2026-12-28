@@ -25,13 +25,26 @@ class PolicyTest {
         assertTrue(rules.indexOf("DOMAIN,a.site.test,HY2") in 1 until rules.indexOf("DOMAIN-WILDCARD,*.site.test,DIRECT"))
         assertTrue("IP-CIDR,1.2.3.4/32,DIRECT,no-resolve" in rules)
         assertTrue("PROCESS-NAME,dev.app,HY2" in rules)
-        assertTrue(rules.indexOf("PROCESS-NAME,dev.app,HY2")<rules.indexOf("RULE-SET,cn-domain,DIRECT"))
-        assertEquals(7,rules.count {it.startsWith("RULE-SET,")})
+        assertTrue(rules.indexOf("PROCESS-NAME,dev.app,HY2")<rules.indexOf("RULE-SET,google,HY2"))
+        assertEquals(8,rules.count {it.startsWith("RULE-SET,")})
         assertEquals("MATCH,HY2",rules.last())
         assertEquals("MATCH,DIRECT",Policy.lines(Mode.DIRECT,entries).last())
         assertFalse(Policy.lines(Mode.GLOBAL,entries).any {it.contains("site.test")})
         for (bad in listOf("x.test,REJECT","a.test\nMATCH","1.2.3.4/33","999.1.1.1","*","app/16","0.0.0.0/0,")) {
             assertTrue(bad,runCatching {Policy.lines(Mode.RULE,listOf(Rule(bad,true)))}.isFailure)
+        }
+    }
+    @Test fun googleOverridesDomesticButRespectsManualRules() {
+        assertEquals(Provider("google","geosite/google",true,"Google"),Policy.sources.first())
+        val host="services.googleapis.cn"
+        val rules=Policy.lines(Mode.RULE,emptyList())
+        assertFalse(rules.any{it.contains(host)})
+        assertEquals(listOf("RULE-SET,google,HY2","RULE-SET,cn-domain,DIRECT"),
+            rules.filter{it.startsWith("RULE-SET,")}.take(2))
+        val manual=Policy.lines(Mode.RULE,listOf(Rule(host,false)))
+        assertTrue(manual.indexOf("DOMAIN,$host,DIRECT") in 0 until manual.indexOf("RULE-SET,google,HY2"))
+        for(mode in listOf(Mode.GLOBAL,Mode.DIRECT)){
+            assertFalse(Policy.lines(mode,emptyList()).any{it.startsWith("RULE-SET,")})
         }
     }
     @Test fun directIpv4RequiresAWorkingIpv4PathAndNoPublicIpv6Path() {
@@ -76,7 +89,11 @@ class PolicyTest {
         assertFalse(cfg.getJSONObject("tun").getBoolean("auto-route"))
         assertFalse(cfg.getJSONArray("proxies").getJSONObject(0).getBoolean("skip-cert-verify"))
         assertFalse(cfg.has("mixed-port"))
-        assertEquals(7,cfg.getJSONObject("rule-providers").length())
+        val sources=cfg.getJSONObject("rule-providers")
+        assertEquals(8,sources.length())
+        val google=sources.getJSONObject("google")
+        assertEquals("domain",google.getString("behavior"))
+        assertEquals(File("/tmp/a","google.mrs").absolutePath,google.getString("path"))
         assertEquals(node,Profiles.decode(Profiles.encode(Profile(node))).node)
     }
 }

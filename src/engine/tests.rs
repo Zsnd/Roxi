@@ -164,6 +164,13 @@ fn interprets_live_connections() {
     assert_eq!(conn.chain, "直连");
     assert_eq!(conn.rule, "国内域名");
     assert!(!conn.matched_default);
+    let google = connection(&json!({
+        "id":"2", "rule":"RuleSet", "rulePayload":"google", "chains":["HY2"]
+    }))
+    .unwrap();
+    assert_eq!(google.rule, "Google");
+    assert_eq!(google.exit, Some(Exit::Proxy));
+    assert!(!google.matched_default);
     let tracked = |kind: &str, payload: &str| {
         connection(&json!({
             "id":"real", "rule":kind, "rulePayload":payload, "chains":["HY2"]

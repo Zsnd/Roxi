@@ -34,6 +34,7 @@ try {
     $name = "Roxi-$version-windows-x64"
     $dir = (New-Item -ItemType Directory -Force -Path "dist\$name").FullName
     $runtime = (New-Item -ItemType Directory -Force -Path "$dir\runtime").FullName
+    # Older updaters require this exact manifest. Google is embedded in Roxi.exe.
     $files = @(
         'mihomo.exe','mihomo-source.tar.gz','wintun.dll',
         'cn-domain.mrs','microsoft-cn.mrs','apple-cn.mrs','gfw.mrs','openai.mrs','github.mrs','cn-ip.mrs',

@@ -51,11 +51,29 @@ fn silent_check(exe: &Path) -> Result<bool> {
 fn update_checks_are_silent_and_still_reject_a_missing_runtime() -> Result<()> {
     let exe = Path::new(env!("CARGO_BIN_EXE_Roxi"));
     assert!(silent_check(exe)?);
-    let broken = tempfile::tempdir()?;
-    let copy = broken.path().join("Roxi.exe");
+    let staged = tempfile::tempdir()?;
+    let copy = staged.path().join("Roxi.exe");
     // An empty runtime also prevents the developer build's fallback to the repo.
-    std::fs::create_dir(broken.path().join("runtime"))?;
+    let runtime = staged.path().join("runtime");
+    std::fs::create_dir(&runtime)?;
     std::fs::copy(exe, &copy)?;
     assert!(!silent_check(&copy)?);
+    // A 1.0.5 updater will only extract these seven rule files. The eighth
+    // provider must work from the new executable even on a clean install.
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    for name in [
+        "mihomo.exe",
+        "wintun.dll",
+        "cn-domain.mrs",
+        "microsoft-cn.mrs",
+        "apple-cn.mrs",
+        "gfw.mrs",
+        "openai.mrs",
+        "github.mrs",
+        "cn-ip.mrs",
+    ] {
+        std::fs::copy(source.join(name), runtime.join(name))?;
+    }
+    assert!(silent_check(&copy)?);
     Ok(())
 }
