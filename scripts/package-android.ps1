@@ -12,6 +12,7 @@ param(
     [string[]] $GradleArgs = @()
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/core-source.ps1"
 $root = Split-Path -Parent $PSScriptRoot
 $android = Join-Path $root 'android'
 $main = Join-Path $android 'app/src/main'
@@ -22,7 +23,7 @@ $version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]
 $versionCode = [regex]::Match($gradleConfig, '(?m)^\s*versionCode\s*=\s*(\d+)').Groups[1].Value
 if (!$version -or !$versionCode) { throw 'Missing Android version name or code.' }
 $abi = 'arm64-v8a'
-$native = @('libroxi.so', 'libroxi_adaptive.so')
+$native = @('libroxi.so')
 
 # Match the desktop snapshot without building or replacing the Windows runtime.
 $revision = '8b7549438a0fcd7d7c925b1d7fc0351402774eb6'
@@ -71,7 +72,7 @@ function Initialize-AndroidAssets {
     @"
 Roxi Android $version, arm64-v8a.
 https://github.com/Zsnd/Roxi/tree/v$version
-Mihomo v1.19.36-roxi.5, modified for Android on 2026-12-28.
+Mihomo $RoxiCoreVersion, modified for Android on $RoxiCoreModified.
 Changes include VpnService integration, per-exit accounting, adaptive routing,
 uplink-aware DIRECT address selection, fast failure for unreachable IPv6,
 and validation of Google alongside the other bundled rule sets.
@@ -162,6 +163,7 @@ function Assert-AndroidPackage([string] $Apk) {
         foreach ($lib in $native) {
             if (!$zip.GetEntry("lib/$abi/$lib")) { throw "Missing $lib in APK." }
         }
+        if ($zip.GetEntry("lib/$abi/libroxi_adaptive.so")) { throw 'Unexpected legacy adaptive JNI library.' }
         # Check the libraries inside the final APK, including AndroidX dependencies.
         foreach ($entry in ($zip.Entries | Where-Object { $_.FullName -clike 'lib/*/*.so' })) {
             if ($entry.FullName -cnotmatch '^lib/arm64-v8a/[^/]+\.so$') {
@@ -194,18 +196,24 @@ foreach ($tool in "$tools/apksigner.bat", "$tools/aapt2.exe", "$tools/zipalign.e
 }
 
 if (!$SkipNative) {
-    & cargo test --locked --release --manifest-path "$root/crates/roxi-routing/Cargo.toml"
-    if ($LASTEXITCODE -ne 0) { throw 'Shared routing tests failed.' }
-    & cargo test --locked --release --tests --manifest-path "$android/native/rust/Cargo.toml"
-    if ($LASTEXITCODE -ne 0) { throw 'Android JNI bridge tests failed.' }
-    foreach ($script in 'build-android-rust.ps1', 'build-android-core.ps1') {
-        & pwsh.exe -NoProfile -File "$PSScriptRoot/$script" -Sdk $Sdk -NdkVersion $NdkVersion
-        if ($LASTEXITCODE -ne 0) { throw "$script failed." }
-    }
+    & pwsh.exe -NoProfile -File "$PSScriptRoot/build-android-core.ps1" -Sdk $Sdk -NdkVersion $NdkVersion
+    if ($LASTEXITCODE -ne 0) { throw 'build-android-core.ps1 failed.' }
 }
 foreach ($lib in $native) {
-    if (!(Test-Path -LiteralPath "$main/jniLibs/$abi/$lib" -PathType Leaf)) {
+    $library = "$main/jniLibs/$abi/$lib"
+    if (!(Test-Path -LiteralPath $library -PathType Leaf)) {
         throw "Missing $lib. Run without -SkipNative to rebuild."
+    }
+    # An older library can load successfully and fail only on the first timer tick.
+    if ($SkipNative) {
+        $exports = & $readelf --wide --dyn-syms $library
+        if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $lib." }
+        $required = 'Native_pollStats','Native_drainClosed','Native_adaptiveStep'
+        foreach ($method in $required) {
+            if (!($exports -match "\sJava_dev_roxi_app_${method}$")) {
+                throw "Stale $lib (missing $method). Run without -SkipNative to rebuild."
+            }
+        }
     }
 }
 

@@ -42,11 +42,12 @@ type callbacks interface {
 // the last in-flight JNI operation has returned.
 var service struct {
 	sync.Mutex
-	server   *http.Server
-	listener net.Listener
-	pools    [2]*fakeip.Pool
-	home     string
-	dns      *mobileDNS
+	server    *http.Server
+	listener  net.Listener
+	serveDone <-chan struct{}
+	pools     [2]*fakeip.Pool
+	home      string
+	dns       *mobileDNS
 }
 var hooks struct {
 	sync.RWMutex
@@ -324,7 +325,14 @@ func start(payload, home string, fd int, app callbacks) (code int) {
 			return 6
 		}
 	}
-	go service.server.Serve(ln)
+	// A non-nil server can outlive a failed Serve. Give each session its
+	// own completion signal so a retiring listener cannot poison a reload.
+	done := make(chan struct{})
+	service.serveDone = done
+	go func(server *http.Server) {
+		defer close(done)
+		_ = server.Serve(ln)
+	}(service.server)
 	return 0
 }
 
@@ -370,6 +378,7 @@ func stopLocked() {
 	_ = service.listener.Close()
 	service.listener = nil
 	service.server = nil
+	service.serveDone = nil
 	service.home = ""
 	service.dns = nil
 	tunnel.OnSuspend()

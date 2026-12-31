@@ -42,6 +42,12 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
     var editorKey by retain { mutableIntStateOf(0) }
     val messages = remember { SnackbarHostState() }
     val currentSend by rememberUpdatedState(send)
+    val panel = when (page) {
+        Page.Flows -> Cmd.Panel.FLOWS
+        Page.Rules, Page.Adaptive -> Cmd.Panel.ADAPTIVE
+        else -> Cmd.Panel.BASIC
+    }
+    LaunchedEffect(panel) { currentSend(panel) }
 
     fun navigate(destination: Page) {
         if (destination != page) send(Cmd.CancelImport)

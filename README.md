@@ -7,10 +7,10 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>v1.1.0</strong> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.0/Roxi-1.1.0-windows-x64-setup.exe">Windows 安装版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.0/Roxi-1.1.0-windows-x64.zip">Windows 便携版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.0/Roxi-1.1.0-android-arm64.apk">Android APK</a> ·
+  <strong>v1.1.1</strong> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.1/Roxi-1.1.1-windows-x64-setup.exe">Windows 安装版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.1/Roxi-1.1.1-windows-x64.zip">Windows 便携版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.1/Roxi-1.1.1-android-arm64.apk">Android APK</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/latest">最新版本与校验文件</a>
 </p>
 
@@ -63,8 +63,8 @@
 | --- | --- |
 | [src/](src/) | Windows 桌面界面、系统代理、TUN、安装与更新 |
 | [android/](android/) | Android 界面、VPN 服务和 JNI 适配 |
-| [crates/roxi-routing/](crates/roxi-routing/) | 两端共用的 Rust 分流决策和直连记忆 |
-| [core/](core/) | [Mihomo](https://github.com/MetaCubeX/mihomo) 内核修改、出口计量与 Go 回归测试 |
+| [core/](core/) | Windows 和 Android 共用的 Go 自适应分流、直连记忆、出口计量与 [Mihomo](https://github.com/MetaCubeX/mihomo) 内核修改 |
+| [crates/roxi-routing/](crates/roxi-routing/) | Windows 的地址校验和控制接口数据类型，以及仅供测试的旧算法 |
 | [scripts/](scripts/) | 构建、打包和验收脚本 |
 | [docs/](docs/) | Windows 使用说明、开发资料和验收范围 |
 

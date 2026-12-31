@@ -4,25 +4,26 @@
 
 ## 双端如何共享分流逻辑
 
-[根 Cargo 工作区](../../Cargo.toml)的两个默认成员是 Windows 程序包 `roxi` 和共享库 `roxi-routing`，共用根目录的 `Cargo.lock`。Windows 入口仍为 [src/main.rs](../../src/main.rs)，二进制名为 `Roxi`。
+两端在构建时把 [core](../../core/) 中的同一套 Go 代码应用到固定版本的 Mihomo。Windows 入口为 [src/main.rs](../../src/main.rs)，二进制名为 `Roxi`。[根 Cargo 工作区](../../Cargo.toml) 包含 Windows 程序包 `roxi` 和接口库 `roxi-routing`，共用根目录的 `Cargo.lock`。
 
 | 代码 | 职责 |
 | --- | --- |
-| [roxi-routing](../../crates/roxi-routing/src/lib.rs) | 校验目标地址、比较传输样本、决定是否试用或回退，并按网络范围维护直连记忆。库不接管系统网络，也不负责加密落盘 |
-| [Go 内核修改](../../core/) | 在规则匹配和实际转发处采样，执行出口选择。两端都将这些修改应用到固定版本的 Mihomo |
-| [Windows 控制器](../../src/controller/learning.rs) | 在桌面会话中向共享库提交样本、执行测量任务并下发选路结果 |
-| [Android JNI 桥接](../../android/native/rust/src/lib.rs) | 在手机应用和共享库之间转换消息。VPN 生命周期和加密存储由 Android 应用负责 |
+| [Go 自适应分流](../../core/tunnel/roxi_step.go) | 从内核读取观测，比较传输样本，调度探测，决定何时试用、确认、回退及更新直连记忆 |
+| [Go 规则匹配](../../core/tunnel/roxi_adaptive.go) | 在规则匹配和实际转发处采样，发布时再次校验代次、目标和地址，执行出口选择 |
+| [Windows 控制器](../../src/controller/learning.rs) | 通过鉴权的本机 HTTP 接口调用分流引擎，校验网络、调度测量、发布结果并使用 DPAPI 保存记忆 |
+| [Android JNI 桥接](../../android/native/go/cmd/roxi/) | 在进程内调用同一个 Go 引擎。VPN 生命周期、网络范围和加密存储由 Android 应用负责 |
+| [roxi-routing](../../crates/roxi-routing/src/lib.rs) | Windows 的地址校验、存档校验和控制接口数据类型。原算法仅供回归对照，正式构建禁用 `reference` |
 
-[Android JNI 工程](../../android/native/rust/Cargo.toml)通过路径依赖直接使用同一份共享库。它独立使用 `android/native/rust/Cargo.lock`、NDK 编译目标和发布配置，不属于根工作区。变更共享库依赖时需分别核对两份锁文件。
+Windows 通过 `POST /proxies/HY2/route-step`，Android 通过 `Native.adaptiveStep` 提交会话代次和探测结果。分流引擎只使用内部流量样本，返回的提案由各端确认网络后另行发布。网络发生变化时，撤销旧代次并处理最后的撤销回执。
 
-开发共享逻辑时可先运行以下检查，无需启动客户端或准备转发内核。最后一条命令在主机上验证 JNI 桥接，不会构建 APK。
+先准备下节的运行文件，再分别运行双端检查。Android 主机测试不生成 APK，完整 JNI 编译与打包见 [Android 构建](../../android/BUILD.md)。
 
 ```powershell
 cargo fmt -p roxi-routing -- --check
-cargo fmt --manifest-path android/native/rust/Cargo.toml -- --check
 cargo clippy -p roxi-routing --locked --all-targets -- -D warnings
 cargo test -p roxi-routing --locked --release
-cargo test --manifest-path android/native/rust/Cargo.toml --locked --release --tests
+pwsh -NoProfile -File scripts/build-core.ps1
+pwsh -NoProfile -File scripts/build-android-core.ps1 -TestOnly
 ```
 
 ## 构建 Windows 客户端
@@ -92,8 +93,8 @@ pwsh -NoProfile -File scripts/test-core-source.ps1
 
 ```powershell
 cargo test -p roxi --release --locked fifty_clean_restarts -- --ignored --nocapture
-pwsh -NoProfile -File scripts/test-installer.ps1 -Setup .\dist\Roxi-1.1.0-windows-x64-setup.exe
-pwsh -NoProfile -File scripts/test-stability.ps1 -Exe .\dist\Roxi-1.1.0-windows-x64\Roxi.exe -Seconds 28800
+pwsh -NoProfile -File scripts/test-installer.ps1 -Setup .\dist\Roxi-1.1.1-windows-x64-setup.exe
+pwsh -NoProfile -File scripts/test-stability.ps1 -Exe .\dist\Roxi-1.1.1-windows-x64\Roxi.exe -Seconds 28800
 ```
 
 启停测试逐次确认核心进程和两个 TCP 监听端口已释放。耐久测试使用临时配置，仅启用本机监听和桌面统计采样，默认每分钟在 `.tools/soak-*/` 写入 `samples.csv` 和 `status.json`。检查报告中的程序及核心哈希、总时长、内存趋势、句柄、退出码、代理状态和端口回收。此测试不会接管系统网络。干净系统安装、升级回退和运行中卸载保护应在隔离的 Windows 系统复核。

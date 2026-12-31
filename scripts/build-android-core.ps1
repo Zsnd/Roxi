@@ -71,6 +71,8 @@ try {
                 !(Test-Path -LiteralPath "$env:ROXI_TEST_RULES/google.mrs")) {
                 $env:ROXI_TEST_RULES = Join-Path $root 'runtime'
             }
+            & $go test @options -count=1 -run '^TestRoxi' ./tunnel ./tunnel/statistic
+            if ($LASTEXITCODE -ne 0) { throw 'Shared routing tests failed' }
             & $go test @options -count=1 ./cmd/roxi
             if ($LASTEXITCODE -ne 0) { throw 'Embedded engine tests failed' }
         }
@@ -82,7 +84,7 @@ try {
         $env:CXX = Join-Path $llvm 'aarch64-linux-android29-clang++.cmd'
         if (!(Test-Path -LiteralPath $env:CC)) { throw "Android NDK $NdkVersion is required in $Sdk" }
         $entry = Join-Path $work 'libroxi.so'
-        $link = '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.5 -w -s -buildid= -extldflags=-Wl,-z,max-page-size=16384'
+        $link = "-X github.com/metacubex/mihomo/constant.Version=$RoxiCoreVersion -w -s -buildid= -extldflags=-Wl,-z,max-page-size=16384"
         & $go build @options -buildmode=c-shared -ldflags $link -o $entry ./cmd/roxi
         if ($LASTEXITCODE -ne 0) { throw 'Android core build failed' }
         $elf = & "$llvm/llvm-readelf.exe" --wide --program-headers --file-header --dyn-syms $entry
@@ -90,7 +92,8 @@ try {
         if ($LASTEXITCODE -ne 0 -or !($elf -match 'Machine:\s+AArch64') -or !$segments.Count -or ($segments -notmatch '0x4000\s*$')) {
             throw 'Expected 16 KiB-aligned AArch64 library'
         }
-        foreach ($method in @('start', 'stop', 'pauseForReload', 'resetNetwork', 'validateRules', 'updateRules', 'updateDNS', 'suspendAdaptive')) {
+        foreach ($method in @('start', 'stop', 'pauseForReload', 'resetNetwork', 'validateRules', 'updateRules', 'updateDNS', 'suspendAdaptive',
+                              'pollStats', 'drainClosed', 'adaptiveStep')) {
             if (!($elf -match "Java_dev_roxi_app_Native_$method$")) { throw "Missing JNI function $method" }
         }
         $dest = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'android/app/src/main/jniLibs/arm64-v8a')).FullName

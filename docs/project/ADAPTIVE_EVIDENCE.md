@@ -19,7 +19,7 @@
 
 ## 双端复核与快速回退
 
-两端共用[接入预算](../../core/tunnel/roxi_budget.go)、[采样](../../core/tunnel/statistic/roxi_delivery.go)、[健康评估](../../core/tunnel/roxi_health.go)、[复核限频](../../core/tunnel/roxi_recheck.go)和 [Rust 判定](../../crates/roxi-routing/src/lib.rs)。下面是当前测试参数，实际耗时还会受到网络和设备调度影响。
+两端共用[接入预算](../../core/tunnel/roxi_budget.go)、[采样](../../core/tunnel/statistic/roxi_delivery.go)、[健康评估](../../core/tunnel/roxi_health.go)、[复核限频](../../core/tunnel/roxi_recheck.go)、[传输比较](../../core/tunnel/roxi_assess.go)和 [Go 分流决策](../../core/tunnel/roxi_learning.go)。下面是当前测试参数，实际耗时还会受到网络和设备调度影响。
 
 1. 自动直连的地址校验与拨号共用一个预算。试用时为 900 ms，已确认但无近期耗时记录时为 1,200 ms，最近失败后为 500 ms。其余按近期平滑耗时的四倍加 200 ms 计算，限制在 450 至 1,800 ms。单条连接等待超过预算的三分之一（最长 450 ms）后，可预热 HY2 会话。预热不发送目标地址和用户数据，全局最多两个。预热成功不代表目标可达。应用首包一旦尝试发送，就不重放。
 2. 短网页按首批数据到达时间比较，下载按有效吞吐比较。优先使用两路都有的下载阶段。只有单侧有下载数据时，仍可使用同阶段的网页对照。读间隔超过 5 秒会放弃不完整窗口，恢复传输后可继续采样。已暂停的连接不会重新贡献首批响应时间。
@@ -31,7 +31,7 @@
 
 [TestRoxiDownload](../../core/tunnel/roxi_download_test.go) 在本地创建临时 HY2 服务和直连 TCP 端口，分别模拟代理更快和直连更快的下载。用 HTTPS 和 TUN 连接元数据验证出口、单次请求只处理一次、换网撤销和旧选择失效，不修改系统网卡或路由。
 
-[回放样本](../../tests/fixtures/loopback.json) 从每组取三条代理和三条直连记录，已归一化时间起点、连接 ID 和代次。[Rust 回放测试](../../crates/roxi-routing/src/tests.rs) 让握手较快的一路下载较慢，以验证稳定下载优势优先。样本不能预测公网提速比例。
+[回放样本](../../tests/fixtures/loopback.json) 从每组取三条代理和三条直连记录，已归一化时间起点、连接 ID 和代次。[原算法基准](../../crates/roxi-routing/src/tests.rs) 和 [Go 状态转换测试](../../core/tunnel/roxi_learning_test.go) 回放同一份样本，验证握手较快但下载较慢时稳定下载优势优先。[Go 比较测试](../../core/tunnel/roxi_assess_test.go) 另行验证阈值、样本去重和传输窗口。样本不能预测公网提速比例。
 
 | 输入 | 预期 |
 | --- | --- |

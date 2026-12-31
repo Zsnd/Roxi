@@ -92,7 +92,7 @@ $gpl = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
 Save-PlainFile 'https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/LICENSE' $gpl 'Mihomo-LICENSE.txt'
 Save-PlainFile "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$rulesLicenseRevision/LICENSE" $gpl 'Rules-LICENSE.txt'
 @"
-Mihomo $RoxiCoreVersion, modified on 2026-12-27 for Windows amd64 v1
+Mihomo $RoxiCoreVersion, modified on $RoxiCoreModified for Windows amd64 v1
 Roxi adds per-exit byte accounting, HY2 handshake checks and adaptive routing.
 The modified source tree is in mihomo-source.tar.gz.
 See mihomo-1.19.36/ROXI.md for build instructions and Mihomo-LICENSE.txt for terms.

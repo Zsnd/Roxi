@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 # Shared by the build, offline preparation and final staging checks.
-$RoxiCoreVersion = 'v1.19.36-roxi.5'
-$RoxiCoreHash = 'ae5530a4994515709992927f2b1f522f5d0fd1ee52b18526c03ee675fcd9d758'
+$RoxiCoreVersion = 'v1.19.36-roxi.6'
+$RoxiCoreModified = '2027-01-01'
+$RoxiCoreHash = '0623a02af7644661c0dd1f978972e837d7d5df8a321214a3f6370d2e42870186'
 
 function Get-RoxiCoreOverlay([string] $Directory) {
     $base = (Get-Item -LiteralPath $Directory -ErrorAction Stop).FullName
@@ -10,6 +11,9 @@ function Get-RoxiCoreOverlay([string] $Directory) {
     if (Test-Path -LiteralPath $fixtures -PathType Leaf) {
         $files.Add('tunnel/roxi_targets.csv', $fixtures)
     }
+    # Use exactly the same sanitized transfers as the pre-migration Rust tests.
+    $replay = Join-Path (Split-Path $PSScriptRoot -Parent) 'tests/fixtures/loopback.json'
+    $files.Add('tunnel/testdata/roxi_loopback.json', $replay)
     foreach ($entry in Get-ChildItem -LiteralPath $base -Recurse -File -Filter '*.go') {
         $name = $entry.FullName.Substring($base.Length + 1).Replace('\','/')
         $files.Add($name, $entry.FullName)

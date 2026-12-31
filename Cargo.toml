@@ -1,13 +1,11 @@
 [workspace]
 members = ["crates/roxi-routing"]
 default-members = [".", "crates/roxi-routing"]
-# The Android JNI library uses its own NDK target, lockfile and release profile.
-exclude = ["android/native/rust"]
 resolver = "3"
 
 [package]
 name = "roxi"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 publish = false
 description = "A Windows desktop client for Hysteria 2 with rule-based and adaptive routing"
@@ -55,6 +53,9 @@ features = [
 
 [profile.dev]
 debug = 0
+
+[dev-dependencies]
+roxi-routing = { path = "crates/roxi-routing", features = ["reference"] }
 
 [build-dependencies]
 png = "0.17.16"

@@ -11,7 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.ViewModel
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicReference
@@ -88,7 +88,7 @@ class MainActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent {RoxiApp(app.state.collectAsState().value,::send)}
+        setContent {RoxiApp(app.state.collectAsStateWithLifecycle().value,::send)}
     }
     override fun onResume(){super.onResume();app.resume()}
     override fun onPause(){app.visible=false;super.onPause()}

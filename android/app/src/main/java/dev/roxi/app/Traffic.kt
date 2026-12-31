@@ -80,15 +80,23 @@ class Counters(raw:String?=null) {
         last=Totals();lastMs=start;speed=Bytes()
     }
     fun observe(json:JSONObject,nowMs:Long,period:String=YearMonth.now().toString()) {
-        roll(period)
         fun bytes(prefix:String):Bytes {
             val up=if(prefix.isEmpty())"uploadTotal" else prefix+"UploadTotal"
             val down=if(prefix.isEmpty())"downloadTotal" else prefix+"DownloadTotal"
             return Bytes(json.getLong(up),json.getLong(down))
         }
-        val p=bytes("proxy");val d=bytes("direct")
-        val current=Totals(p,d,bytes("")-p-d)
+        update(bytes(""),bytes("proxy"),bytes("direct"),nowMs,period)
+    }
+    fun observe(totals:LongArray,nowMs:Long,period:String=YearMonth.now().toString()) {
+        // JNI returns three upload/download pairs and the unread close count.
+        require(totals.size==7 && totals.all{it>=0})
+        update(Bytes(totals[0],totals[1]),Bytes(totals[2],totals[3]),Bytes(totals[4],totals[5]),nowMs,period)
+    }
+    private fun update(all:Bytes,p:Bytes,d:Bytes,nowMs:Long,period:String) {
+        require(all.up>=p.up && all.down>=p.down)
+        val current=Totals(p,d,all-p-d)
         require(current.valid())
+        roll(period)
         val delta=(current-last).let{if(it.valid())it else current}
         val duration=(nowMs-lastMs).coerceAtLeast(1)
         val added=delta.combined()
@@ -150,6 +158,21 @@ fun recent(json:JSONObject,history:List<Flow>,epoch:Long=0):List<Flow> {
     val closed=flows(json.optJSONArray("closed"),false,epoch,open)
     val live=active.values.filterNot{it.id in closed}
     val ended=closed.values.asSequence()+history.asSequence().filter{it.id !in active && it.id !in closed}
+    return combineFlows(live,ended)
+}
+
+// A background drain contains no active snapshot. Only explicit closes retire a socket.
+internal fun mergeClosed(closed:JSONArray,history:List<Flow>,epoch:Long):List<Flow> {
+    if(closed.length()==0)return history
+    val known=history.associateBy{it.id}
+    val updates=flows(closed,false,epoch,known)
+    if(updates.isEmpty())return history
+    val live=history.filter{it.active && it.id !in updates}
+    val ended=updates.values.asSequence()+history.asSequence().filter{!it.active && it.id !in updates}
+    return combineFlows(live,ended)
+}
+
+private fun combineFlows(live:List<Flow>,ended:Sequence<Flow>):List<Flow> {
     val groups=mutableListOf<Flow>()
     for(row in ended){
         val latest=groups.lastOrNull()

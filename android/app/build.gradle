@@ -17,7 +17,7 @@ android {
         applicationId = "dev.roxi.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 10100
+        versionCode = 10101
         versionName = productVersion
         ndk { abiFilters.add("arm64-v8a") }
     }
@@ -35,13 +35,18 @@ android {
         }
     }
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            // Local incremental builds may still have the retired JNI library.
+            excludes += ['**/libroxi_adaptive.so']
+        }
         resources { excludes += ['/META-INF/{AL2.0,LGPL2.1}'] }
     }
 }
 
 dependencies {
     implementation "androidx.activity:activity-compose:1.13.0"
+    implementation "androidx.lifecycle:lifecycle-runtime-compose:2.10.0"
     implementation "androidx.compose.ui:ui-android:1.10.4"
     implementation "androidx.compose.foundation:foundation-android:1.10.4"
     implementation "androidx.compose.material3:material3-android:1.4.0"

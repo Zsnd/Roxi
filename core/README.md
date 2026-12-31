@@ -1,15 +1,22 @@
 # Mihomo for Roxi
 
 Roxi uses a modified build of [MetaCubeX/mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36).
-The changes in `v1.19.36-roxi.5` are dated 2026-12-28. The upstream [license](LICENSE) applies.
+The changes in `v1.19.36-roxi.6` are dated 2027-01-01. The upstream [license](LICENSE) applies.
 
 ## Changes
+
+- `tunnel/roxi_step.go`, `roxi_learning.go` and `roxi_assess.go` run a single
+  decision engine for both platforms. Android calls it through JNI and Windows
+  uses authenticated `POST /proxies/HY2/route-step`. Only local snapshots supply
+  evidence. The platform owns consent, network changes and encrypted storage.
+  The core checks each proposal against the live slot and generation before use.
 
 - The local controller supports a domain-only rule preview and bounded
   in-memory history of completed connections and connection failures. No
   payloads or raw network error messages are retained in that history.
-- `tunnel/roxi_targets.csv` is a shared set of routing regression cases.
-  Include it alongside the Go overlay when reproducing this build.
+- `tunnel/roxi_targets.csv` holds the routing regression cases. The scripts
+  copy the repository's `tests/fixtures/loopback.json` to
+  `tunnel/testdata/roxi_loopback.json` for the same transfer replay on both platforms.
 
 - `adapter/outbound/direct.go` applies the current network's IPv4-only hint
   after a DIRECT decision. It skips public IPv6 literals and uses IPv4 for
@@ -68,7 +75,7 @@ go test -tags with_gvisor -trimpath -mod=readonly ./tunnel/statistic
 go test -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route -run '^TestRoxi'
 $env:ROXI_DOWNLOAD_TEST='1'
 go test -v -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel -run '^TestRoxiDownload$'
-go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.5 -w -s -buildid=' -o mihomo.exe .
+go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.6 -w -s -buildid=' -o mihomo.exe .
 ```
 
 For a new revision, recheck the Hysteria 2 lazy first-write contract and rerun

@@ -3,7 +3,10 @@ name = "roxi-routing"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Adaptive routing decisions and network-scoped memory shared by Roxi clients"
+description = "Network-scoped routing data and validation for the Roxi controller"
+
+[features]
+reference = []
 
 [dependencies]
 anyhow = "1"

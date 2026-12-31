@@ -54,6 +54,42 @@ func RoxiResetNetwork() { resetNetwork() }
 //export RoxiSuspendAdaptive
 func RoxiSuspendAdaptive() { suspendAdaptive() }
 
+//export RoxiPollStats
+func RoxiPollStats(out *C.int64_t) C.int {
+	stats, ok := pollStats()
+	if !ok || out == nil {
+		return 0
+	}
+	*(*[C.ROXI_STAT_COUNT]int64)(unsafe.Pointer(out)) = stats
+	return 1
+}
+
+//export RoxiDrainClosed
+func RoxiDrainClosed(env *C.JNIEnv) C.jbyteArray {
+	return jniBytes(env, drainClosed)
+}
+
+//export RoxiAdaptiveStep
+func RoxiAdaptiveStep(env *C.JNIEnv, input *C.uint8_t, size C.int) C.jbyteArray {
+	return jniBytes(env, func() []byte {
+		return adaptiveStep(unsafe.Slice((*byte)(unsafe.Pointer(input)), int(size)))
+	})
+}
+
+func jniBytes(env *C.JNIEnv, read func() []byte) (result C.jbyteArray) {
+	defer func() {
+		if recover() != nil {
+			result = 0
+		}
+	}()
+	data := read()
+	if len(data) == 0 || len(data) > 16<<20 {
+		return 0
+	}
+	// Synchronous copy on the calling JNI thread. C retains no Go pointer.
+	return C.roxi_bytes(env, unsafe.Pointer(&data[0]), C.int(len(data)))
+}
+
 //export RoxiUpdate
 func RoxiUpdate(data *C.uint16_t, n, kind C.int) C.int {
 	payload := fromJNI(data, n)

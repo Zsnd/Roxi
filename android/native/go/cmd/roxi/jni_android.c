@@ -145,6 +145,37 @@ JNIEXPORT void JNICALL Java_dev_roxi_app_Native_suspendAdaptive(JNIEnv *env, job
     RoxiSuspendAdaptive();
 }
 
+JNIEXPORT jlongArray JNICALL Java_dev_roxi_app_Native_pollStats(JNIEnv *env, jobject self) {
+    jlong stats[ROXI_STAT_COUNT];
+    if (!RoxiPollStats(stats)) return NULL;
+    jlongArray result = (*env)->NewLongArray(env, ROXI_STAT_COUNT);
+    if (failed(env) || !result) return NULL;
+    (*env)->SetLongArrayRegion(env, result, 0, ROXI_STAT_COUNT, stats);
+    return failed(env) ? NULL : result;
+}
+
+jbyteArray roxi_bytes(JNIEnv *env, const void *data, int size) {
+    jbyteArray result = (*env)->NewByteArray(env, size);
+    if (failed(env) || !result) return NULL;
+    (*env)->SetByteArrayRegion(env, result, 0, size, (const jbyte *)data);
+    return failed(env) ? NULL : result;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_dev_roxi_app_Native_drainClosed(JNIEnv *env, jobject self) {
+    return RoxiDrainClosed(env);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_dev_roxi_app_Native_adaptiveStep(JNIEnv *env, jobject self, jbyteArray input) {
+    if (!input) return NULL;
+    jsize size = (*env)->GetArrayLength(env, input);
+    if (size <= 0 || size > (512 << 10)) return NULL;
+    jbyte *data = (*env)->GetByteArrayElements(env, input, NULL);
+    if (failed(env) || !data) return NULL;
+    jbyteArray output = RoxiAdaptiveStep(env, (uint8_t *)data, size);
+    (*env)->ReleaseByteArrayElements(env, input, data, JNI_ABORT);
+    return output;
+}
+
 static jboolean update(JNIEnv *env, jstring payload, int kind) {
     if (!payload) return JNI_FALSE;
     const jchar *data = (*env)->GetStringChars(env, payload, NULL);

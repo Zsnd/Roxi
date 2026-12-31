@@ -4,6 +4,8 @@
 /.vs/
 /.idea/
 /target/
+/android/native/rust/target/
+/android/native/rust/.gradle/
 /runtime/
 /dist/
 /outputs/

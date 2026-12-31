@@ -313,8 +313,7 @@ impl Worker {
             }
         }
         self.s.connected = self.session.is_some();
-        self.s.adaptive_active = self.s.connected && self.learning.lab.active();
-        self.s.assessments = self.learning.lab.views(Instant::now());
+        self.s.adaptive_active = self.s.connected && self.learning.published();
         self.s.sync_active_rules(
             self.session
                 .as_ref()

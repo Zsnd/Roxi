@@ -105,6 +105,33 @@ func updateRoxiChoices(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func stepRoxi(w http.ResponseWriter, r *http.Request) {
+	if !hasRoxiFlowProxy(r) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	const limit = 512 << 10
+	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	var input tunnel.RoxiStepInput
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err != nil || len(data) > limit || decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || (!input.Begin && input.Sequence == 0) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	output, err := tunnel.RoxiStep(input)
+	if err == tunnel.ErrRoxiStepInput {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	render.JSON(w, r, output)
+}
+
 func getRoxiObservations(w http.ResponseWriter, r *http.Request) {
 	if !hasRoxiFlowProxy(r) {
 		w.WriteHeader(http.StatusBadRequest)

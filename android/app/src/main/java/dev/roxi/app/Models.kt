@@ -41,6 +41,7 @@ data class UiState(
 )
 data class RuleResult(val edit:Cmd.EditRule,val saved:Boolean)
 sealed interface Cmd {
+    enum class Panel:Cmd { BASIC, FLOWS, ADAPTIVE }
     data object Toggle:Cmd
     data class ChangeMode(val mode:Mode):Cmd
     data class Save(val node:Node,val start:Boolean=false):Cmd

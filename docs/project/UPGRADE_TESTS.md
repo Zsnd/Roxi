@@ -7,7 +7,7 @@
 ```powershell
 ./scripts/package.ps1 -SignUpdate
 $previousHash = Read-Host '输入已独立核对的旧版 ZIP SHA-256'
-./scripts/test-windows-upgrade.ps1 -PreviousVersion 1.0.6 -PreviousSha256 $previousHash
+./scripts/test-windows-upgrade.ps1 -PreviousVersion 1.1.0 -PreviousSha256 $previousHash
 ```
 
 脚本分别校验旧包摘要和新包发布者签名，解包到临时目录，依次执行旧版、新版和替换后的自检。在提交安装结果时模拟失败，核对旧版文件与用户标记，再完整运行一次成功路径。它不改用户的现有安装。真实系统代理回收和 UAC 验收另见[网络恢复](WINDOWS_RECOVERY.md)。
@@ -18,7 +18,7 @@ $previousHash = Read-Host '输入已独立核对的旧版 ZIP SHA-256'
 
 在仓库根目录使用 PowerShell 7、JDK 17、Android SDK Platform Tools 与 Build Tools 36.0.0。只连接一台已授权的测试手机，切换到主用户。手机需已安装正式签名的旧版 `dev.roxi.app`。脚本只支持单个 base APK，遇到分包、调试签名、版本相同或降级时停止。
 
-先准备与当前源码版本对应的发布 APK 和同名 `.apk.sha256`。脚本从 [Cargo.toml](../../Cargo.toml) 和 [Gradle](../../android/app/build.gradle) 读取版本名和版本号，默认检查 `dist/Roxi-1.1.0-android-arm64.apk`。可用 `-Apk` 指定文件，或用 `-ExpectedSha256` 提供已独立核对的 64 位十六进制摘要。SDK 路径可通过 `-Sdk` 指定。
+先准备与当前源码版本对应的发布 APK 和同名 `.apk.sha256`。脚本从 [Cargo.toml](../../Cargo.toml) 和 [Gradle](../../android/app/build.gradle) 读取版本名和版本号，默认检查 `dist/Roxi-1.1.1-android-arm64.apk`。可用 `-Apk` 指定文件，或用 `-ExpectedSha256` 提供已独立核对的 64 位十六进制摘要。SDK 路径可通过 `-Sdk` 指定。
 
 ### 只读预检
 

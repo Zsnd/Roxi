@@ -2,28 +2,83 @@
 //! actual final matches, including connections too short for the UI list.
 use super::*;
 use crate::platform::{NetworkMonitor, NetworkStamp};
-use roxi_routing::{Job, Lab, Pair, Target};
+use engine::RouteStep;
+use roxi_routing::{Memory, Pair, Target};
 
 #[derive(Default)]
 pub(super) struct Learning {
-    pub(super) lab: Lab,
+    generation: u64,
+    active: bool,
+    sequence: u64,
+    pending: Option<RouteStep>,
+    memory: Vec<Memory>,
     monitor: Option<NetworkMonitor>,
     stamp: Option<NetworkStamp>,
     cache: Option<storage::RouteCache>,
     retry_save: Option<Instant>,
-    probe: Option<(Job, JoinHandle<Option<Pair>>)>,
+    probe: Option<JoinHandle<Option<Pair>>>,
     next: Option<Instant>,
     errors: u8,
 }
 
 impl Learning {
+    pub(super) fn published(&self) -> bool {
+        self.active && self.sequence > 0
+    }
+
+    fn begin(&mut self) {
+        self.generation += 1;
+        self.active = true;
+    }
+
+    fn reset(&mut self) {
+        *self = Self {
+            generation: self.generation + 1,
+            ..Default::default()
+        };
+    }
+
+    // A missed HTTP reply can hide both a publication and a newly issued probe.
+    // Replay the identical request until acknowledged. A probe finishing in the
+    // meantime belongs to the next sequence, even if visibility also changed.
+    fn request(&mut self, views: bool) -> &RouteStep {
+        self.pending.get_or_insert_with(|| {
+            let begin = self.sequence == 0;
+            let done = self.probe.take_if(|p| p.is_finished());
+            let completed = done.is_some();
+            let result = done
+                .and_then(|p| p.join().ok().flatten())
+                .filter(|pair| pair.generation == self.generation);
+            RouteStep {
+                generation: self.generation,
+                sequence: self.sequence,
+                begin,
+                remembered: if begin {
+                    self.memory.clone()
+                } else {
+                    Vec::new()
+                },
+                result,
+                failed: completed && result.is_none(),
+                views,
+            }
+        })
+    }
+
+    fn acknowledge(&mut self, memory: Vec<Memory>) {
+        self.memory = memory;
+        self.pending = None;
+        self.sequence += 1;
+        self.errors = 0;
+    }
+
     fn current(&mut self) -> Option<NetworkStamp> {
         self.monitor.get_or_insert_with(NetworkMonitor::new).stamp()
     }
 
     fn load_cache(&mut self, dir: &Path, network: [u8; 32], server: &Server, wall: i64) {
         let cache = storage::RouteCache::open(dir, network, server, wall);
-        self.lab.restore(cache.rows().to_vec(), wall);
+        self.memory = cache.rows().iter().filter(|m| m.valid()).cloned().collect();
         self.cache = Some(cache);
         self.retry_save = None;
     }
@@ -32,11 +87,11 @@ impl Learning {
         if let Some(cache) = self.cache.as_mut() {
             if self.retry_save.is_some_and(|t| now < t) {
                 // Back off disk I/O, not the in-memory withdrawal history.
-                cache.defer(self.lab.memories());
+                cache.defer(&self.memory);
                 return;
             }
             self.retry_save = cache
-                .checkpoint(dir, self.lab.memories().to_vec(), wall)
+                .checkpoint(dir, self.memory.clone(), wall)
                 .is_err()
                 .then(|| now + SECOND * 10);
         }
@@ -49,8 +104,8 @@ impl Learning {
     ) -> Result<()> {
         // A network event can seal the epoch first, or an acknowledgement
         // can be lost. Only the original generation owns that last receipt.
-        let receipt = if self.lab.active() {
-            let generation = self.lab.generation;
+        let receipt = if self.active {
+            let generation = self.generation;
             revoke(generation).or_else(|_| revoke(generation))
         } else {
             Ok(Vec::new())
@@ -60,18 +115,12 @@ impl Learning {
             // The cache journals withdrawals if its main file is busy.
             let _ = cache.finish(
                 dir,
-                self.lab.memories(),
+                &self.memory,
                 receipt.as_deref().unwrap_or_default(),
                 unix_ms(),
             );
         }
-        self.lab.reset();
-        self.probe = None;
-        self.stamp = None;
-        self.retry_save = None;
-        self.monitor = None;
-        self.next = None;
-        self.errors = 0;
+        self.reset();
         receipt.map(drop)
     }
 }
@@ -110,8 +159,8 @@ impl Worker {
 
     fn activate_learning(&mut self, stamp: NetworkStamp) -> Result<()> {
         let core = &self.session.as_ref().context("当前未连接")?.core;
-        self.learning.lab.begin();
-        let revoke = core.prepare_network_revoke(self.learning.lab.generation);
+        self.learning.begin();
+        let revoke = core.prepare_network_revoke(self.learning.generation);
         // Arm the independent event handler before the first publication.
         // A network switch racing this PUT will always win by generation.
         if self
@@ -120,8 +169,7 @@ impl Worker {
             .as_ref()
             .is_none_or(|m| !m.arm(stamp, revoke))
         {
-            self.learning.lab.reset();
-            self.learning.monitor = None;
+            self.learning.reset();
             self.learning.next = Some(Instant::now() + SECOND * 5);
             return Ok(());
         }
@@ -129,9 +177,6 @@ impl Worker {
         let server = self.s.settings.server.as_ref().context("缺少服务器配置")?;
         self.learning
             .load_cache(&self.dir, stamp.scope, server, unix_ms());
-        core.apply_choices(&self.learning.lab)
-            .context("当前无法启用自适应分流")?;
-        self.publish();
         Ok(())
     }
 
@@ -140,7 +185,7 @@ impl Worker {
             return;
         }
         if self.settling || !eligible(&self.s, &self.network) {
-            if self.learning.lab.active() || self.learning.monitor.is_some() {
+            if self.learning.active || self.learning.monitor.is_some() {
                 if let Err(e) = self.clear_learning() {
                     self.fail(e.to_string())
                 }
@@ -167,7 +212,7 @@ impl Worker {
 
     fn step_learning(&mut self, now: Instant) -> Result<()> {
         let stamp = self.learning.current();
-        if self.learning.lab.active() && (stamp.is_none() || stamp != self.learning.stamp) {
+        if self.learning.active && (stamp.is_none() || stamp != self.learning.stamp) {
             self.clear_learning()?;
             self.publish();
             return Ok(());
@@ -179,27 +224,20 @@ impl Worker {
             self.learning.next = Some(now + SECOND * 5);
             return Ok(());
         };
-        if !self.learning.lab.active() {
+        if !self.learning.active {
             if self.network != platform::network_id() {
                 return Ok(());
             }
-            return self.activate_learning(stamp);
-        }
-        if self
-            .learning
-            .probe
-            .as_ref()
-            .is_some_and(|(_, p)| p.is_finished())
-        {
-            let (job, done) = self.learning.probe.take().unwrap();
-            if let Ok(Some(pair)) = done.join() {
-                self.learning.lab.finish(&job, pair, now);
+            self.activate_learning(stamp)?;
+            if !self.learning.active {
+                return Ok(());
             }
         }
         let core = &self.session.as_ref().context("当前未连接")?.core;
-        let report = match core.observations() {
-            Ok(r) if r.generation == self.learning.lab.generation => r,
-            Ok(_) => {
+        let views = !self.flags.hidden.load(Ordering::Acquire);
+        let update = match core.route_step(self.learning.request(views)) {
+            Ok(Some(update)) => update,
+            Ok(None) => {
                 self.clear_learning()?;
                 self.publish();
                 return Ok(());
@@ -213,33 +251,44 @@ impl Worker {
                 return Ok(());
             }
         };
-        self.learning.errors = 0;
-        let wall = unix_ms();
-        let changed = self.learning.lab.observe(report, now, wall);
-        if changed {
-            core.apply_choices(&self.learning.lab)
-                .context("自适应分流更新失败，已恢复默认出口")?;
-        }
-        // A network event can race the observation request, even when the
-        // old core has not yet acknowledged the independent revocation.
-        if self
-            .learning
-            .monitor
-            .as_ref()
-            .is_none_or(|m| !m.same_epoch(stamp))
-        {
+        // Record withdrawals even on a failed PUT. RouteCache::finish only keeps
+        // previously acknowledged entries and never commits a new grant.
+        self.learning.acknowledge(update.memory);
+        ensure!(
+            self.learning.probe.is_none() || update.probe.is_none(),
+            "分流探测重复"
+        );
+        // A network change can land while the POST is running. Recheck before
+        // granting anything, then again after the PUT before persisting it.
+        let current = || {
+            self.learning
+                .monitor
+                .as_ref()
+                .is_some_and(|m| m.same_epoch(stamp))
+        };
+        if !current() {
             self.clear_learning()?;
             self.publish();
             return Ok(());
         }
-        self.learning.checkpoint(&self.dir, now, wall);
-        if self.learning.probe.is_none()
-            && let Some(job) = self.learning.lab.schedule(now)
-        {
-            let handle = thread::spawn(core.prepare_route_test(&job));
-            self.learning.probe = Some((job, handle));
+        if let Some(publication) = &update.publish {
+            core.publish_choices(publication)
+                .context("自适应分流更新失败，已恢复默认出口")?;
+            if !current() {
+                self.clear_learning()?;
+                self.publish();
+                return Ok(());
+            }
         }
-        if changed {
+        self.learning.checkpoint(&self.dir, now, unix_ms());
+        if let Some(probe) = update.probe {
+            self.learning.probe = Some(thread::spawn(core.prepare_route_test(&probe)));
+        }
+        // Hidden windows have no live view. Drop the previous snapshot once
+        // so record_stats can skip idle repaints until the next visible step.
+        let rows = update.views.filter(|_| views).unwrap_or_default();
+        if update.publish.is_some() || rows != self.s.assessments {
+            self.s.assessments = rows;
             self.publish();
         }
         Ok(())
@@ -258,6 +307,85 @@ fn eligible(s: &Snapshot, network: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Model the original decision engine returning a withdrawal immediately
+    // before shutdown. The production worker only sees the response memory.
+    fn observe_reference_failure(learning: &mut Learning, report: roxi_routing::Report) {
+        let mut oracle = roxi_routing::Lab::default();
+        oracle.begin();
+        let start = learning.request(true);
+        assert!(start.begin);
+        assert_eq!(start.generation, oracle.generation);
+        oracle.restore(start.remembered.clone(), 100);
+        learning.acknowledge(oracle.memories().to_vec());
+        assert!(!learning.request(true).begin);
+        oracle.observe(report, Instant::now(), 200);
+        learning.acknowledge(oracle.memories().to_vec());
+    }
+
+    #[test]
+    fn step_retry_keeps_the_exact_request_until_acknowledged() -> Result<()> {
+        let mut learning = Learning::default();
+        learning.begin();
+        let begin = serde_json::to_value(learning.request(false))?;
+        assert_eq!(begin["sequence"], 0);
+        assert_eq!(begin["begin"], true);
+        assert_eq!(begin["views"], false);
+        assert_eq!(serde_json::to_value(learning.request(true))?, begin);
+        assert!(!learning.published());
+        learning.acknowledge(Vec::new());
+        assert!(learning.published());
+
+        // A probe can finish while the previous request is in flight.
+        let (send, receive) = mpsc::channel();
+        learning.probe = Some(thread::spawn(move || receive.recv().ok()));
+        let waiting = serde_json::to_value(learning.request(true))?;
+        assert_eq!(waiting["sequence"], 1);
+        assert!(waiting.get("result").is_none() && waiting["failed"] == false);
+        let pair = serde_json::json!({"generation":1, "direct":{"status":"ok","elapsedMs":50},
+            "hy2":{"status":"ok","elapsedMs":100}});
+        send.send(serde_json::from_value(pair.clone())?)?;
+        wait_for_probe(&learning);
+        assert_eq!(serde_json::to_value(learning.request(false))?, waiting);
+        learning.acknowledge(Vec::new());
+        let completed = serde_json::to_value(learning.request(false))?;
+        assert_eq!(completed["sequence"], 2);
+        assert_eq!(completed["result"], pair);
+        assert_eq!(serde_json::to_value(learning.request(true))?, completed);
+        learning.acknowledge(Vec::new());
+        assert!(learning.request(true).result.is_none());
+
+        learning.reset();
+        learning.begin();
+        let next = learning.request(true);
+        assert_eq!((next.generation, next.sequence), (3, 0));
+        assert!(next.begin && next.result.is_none() && !next.failed);
+        Ok(())
+    }
+
+    #[test]
+    fn transport_failure_is_reported_once_and_never_as_a_measurement() {
+        let mut learning = Learning::default();
+        learning.begin();
+        learning.request(true);
+        learning.acknowledge(Vec::new());
+        learning.probe = Some(thread::spawn(|| None));
+        wait_for_probe(&learning);
+        let failed = learning.request(true);
+        assert!(failed.failed && failed.result.is_none());
+        assert!(learning.request(false).failed);
+        learning.acknowledge(Vec::new());
+        assert!(!learning.request(false).failed);
+    }
+
+    fn wait_for_probe(learning: &Learning) {
+        let deadline = Instant::now() + SECOND * 5;
+        while !learning.probe.as_ref().unwrap().is_finished() {
+            assert!(Instant::now() < deadline, "probe did not finish");
+            thread::yield_now();
+        }
+    }
+
     #[test]
     fn activation_restores_only_valid_seeds_and_clearing_a_session_keeps_them() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -285,17 +413,17 @@ mod tests {
         let mut original = storage::RouteCache::open(dir.path(), [7; 32], &server, 100);
         original.checkpoint(dir.path(), vec![valid.clone(), invalid], 100)?;
         let start = Instant::now();
-        w.learning.lab.begin();
+        w.learning.begin();
         w.learning.load_cache(dir.path(), [7; 32], &server, 200);
-        assert_eq!(w.learning.lab.seeds(), std::slice::from_ref(&valid));
+        assert_eq!(w.learning.memory.as_slice(), std::slice::from_ref(&valid));
         w.learning.checkpoint(dir.path(), start, 210);
         w.clear_learning()?;
-        assert!(w.learning.lab.seeds().is_empty());
+        assert!(w.learning.memory.as_slice().is_empty());
         let saved = storage::RouteCache::open(dir.path(), [7; 32], &server, 300);
         assert_eq!(saved.rows(), &[valid]);
-        w.learning.lab.begin();
+        w.learning.begin();
         w.learning.load_cache(dir.path(), [3; 32], &server, 300);
-        assert!(w.learning.lab.seeds().is_empty());
+        assert!(w.learning.memory.as_slice().is_empty());
         Ok(())
     }
 
@@ -327,15 +455,15 @@ mod tests {
             vec![bad.clone(), healthy.clone()],
             50,
         )?;
-        w.learning.lab.begin();
+        w.learning.begin();
         w.learning.load_cache(dir.path(), [2; 32], &node, 100);
         w.learning.retry_save = Some(Instant::now() + Duration::from_secs(10));
         let report = serde_json::from_value(serde_json::json!({
-            "generation":w.learning.lab.generation, "samples":[],
+            "generation":w.learning.generation, "samples":[],
             "states":[{"slot":5,"trialId":1,"host":bad.host,"process":bad.process,
                 "mode":"observe","remaining":0,"failed":true}]
         }))?;
-        w.learning.lab.observe(report, Instant::now(), 200);
+        observe_reference_failure(&mut w.learning, report);
         // Simulate a lost controller acknowledgement, followed by teardown.
         w.clear_learning()?;
         let reopened = storage::RouteCache::open(dir.path(), [2; 32], &node, 300);
@@ -366,14 +494,14 @@ mod tests {
             .share_mode(0)
             .open(dir.join("adaptive-v1.dpapi"))?;
         let mut learning = Learning::default();
-        learning.lab.begin();
+        learning.begin();
         learning.load_cache(dir, [1; 32], &node, 101);
         let start = Instant::now();
         learning.checkpoint(dir, start, 101);
         preference.pin = "9.9.9.9".into();
-        learning.lab.restore(vec![preference], 102);
+        learning.acknowledge(vec![preference]);
         learning.checkpoint(dir, start + SECOND, 102);
-        learning.lab.restore(vec![], 103);
+        learning.acknowledge(vec![]);
         learning.checkpoint(dir, start + SECOND * 2, 103);
         drop(lock);
         learning.checkpoint(dir, start + SECOND * 11, 104);
@@ -413,9 +541,9 @@ mod tests {
                 100,
             )?;
             let mut learning = Learning::default();
-            learning.lab.begin();
+            learning.begin();
             learning.load_cache(dir, [1; 32], &node, 101);
-            let generation = learning.lab.generation;
+            let generation = learning.generation;
             let mut drop_reply = lose_reply;
             // The core marks a failure between the last poll and shutdown.
             // Its acknowledgement is readable only for that exact generation.
@@ -429,7 +557,7 @@ mod tests {
                     process: bad.process.clone(),
                 }])
             })?;
-            assert!(!learning.lab.active());
+            assert!(!learning.active);
             assert_eq!(
                 storage::RouteCache::open(dir, [1; 32], &node, 300).rows(),
                 &[good]
@@ -471,18 +599,18 @@ mod tests {
             mpsc::channel().0,
             Default::default(),
         );
-        w.learning.lab.begin();
+        w.learning.begin();
         w.learning.load_cache(dir, [1; 32], &node, 101);
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(1)
             .open(dir.join("adaptive-v1.dpapi"))?;
         let report = serde_json::from_value(serde_json::json!({
-            "generation":w.learning.lab.generation, "samples":[],
+            "generation":w.learning.generation, "samples":[],
             "states":[{"slot":5,"trialId":1,"host":bad.host,"process":bad.process,
                 "mode":"observe","remaining":0,"failed":true}]
         }))?;
-        w.learning.lab.observe(report, Instant::now(), 200);
+        observe_reference_failure(&mut w.learning, report);
         w.learning.checkpoint(dir, Instant::now(), 200);
         w.clear_learning()?;
         drop(w);
