@@ -2,6 +2,7 @@
 //! the application worker, never the CPUI thread.
 mod config;
 mod process;
+mod routing;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,7 @@ use reqwest::{
     blocking::{Client, RequestBuilder},
     redirect::Policy as RedirectPolicy,
 };
+pub(crate) use routing::RouteStep;
 pub use rules::{last_publication, last_update, rules_version, update_rules};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -29,7 +31,7 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const EXE_HASH: &str = "ae5530a4994515709992927f2b1f522f5d0fd1ee52b18526c03ee675fcd9d758";
+const EXE_HASH: &str = "0623a02af7644661c0dd1f978972e837d7d5df8a321214a3f6370d2e42870186";
 const DLL_HASH: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 // Same target as v2rayN's default real connection test. Never use a URL
 // taken from an imported profile or an earlier version's settings.
@@ -298,7 +300,7 @@ impl Core {
             ensure!(self.alive(), "Mihomo 启动失败，请检查本地端口与配置");
             if self.process.owns_ports(self.port, self.ctl)? {
                 let version = self.get("/version").context("核心身份验证失败")?;
-                ensure!(version["version"] == "v1.19.36-roxi.5", "核心版本不匹配");
+                ensure!(version["version"] == "v1.19.36-roxi.6", "核心版本不匹配");
                 return Ok(());
             }
             sleep(Duration::from_millis(75));
@@ -526,38 +528,6 @@ impl Core {
             .json()?;
         ensure!(receipt.generation == generation, "核心返回了过期的分流状态");
         Ok(receipt.revoked)
-    }
-
-    pub fn apply_choices(&self, lab: &roxi_routing::Lab) -> Result<()> {
-        self.request(reqwest::Method::PUT, "/proxies/HY2/route-choices")
-            .timeout(Duration::from_secs(1))
-            .json(&json!({"generation":lab.generation,"automatic":lab.active(),"choices":lab.choices(),"remembered":lab.seeds()}))
-            .send()?
-            .error_for_status()?;
-        Ok(())
-    }
-
-    pub fn observations(&self) -> Result<roxi_routing::Report> {
-        Ok(self
-            .request(reqwest::Method::GET, "/proxies/HY2/route-observations")
-            .timeout(Duration::from_millis(900))
-            .send()?
-            .error_for_status()?
-            .json()?)
-    }
-
-    pub fn prepare_route_test(
-        &self,
-        job: &roxi_routing::Job,
-    ) -> impl FnOnce() -> Option<roxi_routing::Pair> + Send + use<> {
-        let req = self
-            .request(reqwest::Method::POST, "/proxies/HY2/route-test")
-            .timeout(Duration::from_secs(7))
-            .json(
-                &json!({"generation":job.generation,"connectionId":job.id,"host":job.target.host}),
-            );
-        // Expired event, stale generation or busy detector is not a failed path.
-        move || req.send().ok()?.error_for_status().ok()?.json().ok()
     }
 
     fn read_stats(&self, timeout: Duration) -> Result<Stats> {

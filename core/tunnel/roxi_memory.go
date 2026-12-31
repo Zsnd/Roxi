@@ -23,6 +23,22 @@ type roxiPreference struct {
 	slot, trialID uint64
 }
 
+func (s RoxiSeed) valid(now time.Time) bool {
+	pin, err := netip.ParseAddr(s.Pin)
+	if err != nil || !validRoxiKey(roxiKey{s.Host, s.Process}) || !RoxiPublic(pin) || pin.Unmap().String() != s.Pin || !s.validAt(now) {
+		return false
+	}
+	family := "v6"
+	if pin.Is4() {
+		family = "v4"
+	}
+	host, _, _ := splitRoxiTarget(s.Host)
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr == pin && s.Family == family
+	}
+	return s.Family == "unknown" || s.Family == family
+}
+
 func ApplyRoxiRemembered(gen uint64, rows []RoxiSeed) bool {
 	if len(rows) > 64 {
 		return false
@@ -31,20 +47,7 @@ func ApplyRoxiRemembered(gen uint64, rows []RoxiSeed) bool {
 	seeds := make(map[roxiKey]roxiPreference, len(rows))
 	for i, s := range rows {
 		key := roxiKey{s.Host, s.Process}
-		pin, err := netip.ParseAddr(s.Pin)
-		if err != nil || !validRoxiKey(key) || !RoxiPublic(pin) || pin.Unmap().String() != s.Pin || !s.validAt(now) {
-			continue
-		}
-		family := "v6"
-		if pin.Is4() {
-			family = "v4"
-		}
-		host, _, _ := splitRoxiTarget(s.Host)
-		if addr, err := netip.ParseAddr(host); err == nil {
-			if addr != pin || s.Family != family {
-				continue
-			}
-		} else if s.Family != "unknown" && s.Family != family {
+		if !s.valid(now) {
 			continue
 		}
 		seeds[key] = roxiPreference{RoxiSeed: s, order: uint64(len(rows) - i)}

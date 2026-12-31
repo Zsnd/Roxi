@@ -19,8 +19,8 @@ import (
 	"github.com/metacubex/sing/common/network"
 )
 
-// Rust owns consent and ranking. Only the core sees the rule that actually
-// matched, so the final MATCH,HY2 branch is the sole entry point for a choice.
+// The client owns consent. Only the final MATCH,HY2 branch of a live
+// rule-mode session may create a slot for the shared decision engine.
 type RoxiChoice struct {
 	Slot    uint64 `json:"slot,omitempty"`
 	Host    string `json:"host"`
@@ -113,6 +113,7 @@ var rx struct {
 	nextSeed   uint64
 	revoked    []RoxiWithdrawal
 	samples    []roxiSample
+	learning   *roxiLab
 }
 
 func resetRoxi() {
@@ -120,6 +121,7 @@ func resetRoxi() {
 	rx.Lock()
 	defer rx.Unlock()
 	rx.active.Store(false)
+	rx.learning = nil
 	rx.automatic = false
 	for _, e := range rx.entries {
 		e.cancel()
@@ -390,6 +392,9 @@ func applyRoxiChoices(gen uint64, choices []RoxiChoice, automatic bool, seeds ma
 		rx.samples = retained
 	}
 	if newEpoch {
+		if !automatic || rx.learning == nil || rx.learning.generation != gen {
+			rx.learning = nil
+		}
 		// A network monitor can win the race to seal an epoch. Preserve its
 		// receipt across retries, never into the next automatic session.
 		if automatic || !rx.automatic || gen != rx.generation+1 || len(next) > 0 {

@@ -30,6 +30,47 @@ internal fun clearRecent(state:MutableStateFlow<UiState>,drain:()->Unit){
     state.update{it.copy(flows=it.flows.filter{row->row.active})}
 }
 
+// An omitted live list in a compact sample does not mean every socket closed.
+// Keep background history on the core executor until the UI needs it.
+internal class SessionSampler(
+    private val counts:Counters,
+    private val state:MutableStateFlow<UiState>,
+    private val record:(Event)->Unit,
+    private val stats:()->LongArray?={Native.pollStats()},
+    private val closed:()->ByteArray?={Native.drainClosed()}
+) {
+    private var pending:List<Flow>?=null
+    private fun note(rows:JSONArray){
+        val event=closedEvent(rows)?:return
+        if(state.value.events.firstOrNull()?.event!=event)record(event)
+    }
+    fun sample(panel:Cmd.Panel?,epoch:Long,now:Long,full:()->JSONObject){
+        // A saturated ring may have overwritten a close. Reconcile once so
+        // stale active IDs cannot crowd out newer events when we resume.
+        val totals=if(panel==Cmd.Panel.FLOWS)null else checkNotNull(stats())
+        if(totals==null || totals[6]>=128){
+            val json=full()
+            counts.observe(json,now)
+            pending=recent(json,pending?:state.value.flows,epoch)
+            json.optJSONArray("closed")?.let(::note)
+        }else{
+            counts.observe(totals,now)
+            if(totals[6]>0){
+                val rows=JSONArray(checkNotNull(closed()).decodeToString())
+                pending=mergeClosed(rows,pending?:state.value.flows,epoch)
+                note(rows)
+            }
+        }
+        if(panel!=null)publish()
+    }
+    // A failed final full read must not discard already drained history.
+    fun publish(){
+        state.update{it.copy(speed=counts.speed,total=counts.total,session=counts.session,month=counts.month,
+            flows=pending?:it.flows)}
+        pending=null
+    }
+}
+
 // Accessed only from Roxi's serialized executor. HTTP checks run separately.
 class Runtime(private val app:Roxi) {
     private val state=app.state
@@ -44,6 +85,8 @@ class Runtime(private val app:Roxi) {
     private var link=Uplink(null,emptyList(),"offline")
     private var lastTest=0L
     private lateinit var monitor:SessionMonitor
+    private lateinit var sampler:SessionSampler
+    private var panel=Cmd.Panel.BASIC
     private var adaptiveErrors=0
     @Volatile private var testEpoch=0L
     private var autoTesting=false
@@ -69,13 +112,14 @@ class Runtime(private val app:Roxi) {
         flowEpoch++
         counts.reset(SystemClock.elapsedRealtime(),fresh)
         monitor=SessionMonitor(app.traffic)
+        sampler=SessionSampler(counts,state,app::record)
         openLab()
         val health=initialHealth(link.network!=null,app.profile.mode).let{
             if(!state.value.probes && it==NodeHealth.CHECKING)NodeHealth.UNCHECKED else it
         }
         state.update{it.copy(status=Status.RUNNING,health=health,session=counts.session,speed=Bytes(),
             diagnosis=Diagnosis(),preview=null,flows=if(fresh)emptyList() else it.flows)}
-        poll=core.scheduleWithFixedDelay({ tick(api) },750,1000,TimeUnit.MILLISECONDS)
+        schedule(api,750)
         if(state.value.probes && app.profile.mode!=Mode.DIRECT && link.network!=null)measure()
         else state.update{it.copy(latency="—",exitDelay="—")}
     }
@@ -185,26 +229,39 @@ class Runtime(private val app:Roxi) {
 
     fun clearFlows()=clearRecent(state){live?.let(::sample)}
 
-    private fun sample(api:LocalApi){
-        val json=JSONObject(api.call("connections?drain=true"))
-        val now=SystemClock.elapsedRealtime()
-        counts.observe(json,now)
-        val rows=recent(json,state.value.flows,flowEpoch)
-        val failure=json.optJSONArray("closed")?.let(::closedEvent)
-        if(failure!=null && state.value.events.firstOrNull()?.event!=failure)app.record(failure)
-        state.update{it.copy(speed=counts.speed,total=counts.total,session=counts.session,month=counts.month,flows=rows)}
+    private fun schedule(api:LocalApi,delay:Long){
+        poll?.cancel(false)
+        poll=core.scheduleWithFixedDelay({tick(api)},delay,1000,TimeUnit.MILLISECONDS)
+    }
+
+    fun display(next:Cmd.Panel){
+        if(panel==next)return
+        panel=next
+        if(next!=Cmd.Panel.BASIC)refreshDisplay()
+    }
+
+    fun refreshDisplay(){
+        if(app.visible)live?.let{schedule(it,0)}
+    }
+
+    private fun sample(api:LocalApi,detail:Cmd.Panel?=Cmd.Panel.FLOWS){
+        sampler.sample(detail,flowEpoch,SystemClock.elapsedRealtime()){
+            JSONObject(api.call("connections?drain=true"))
+        }
     }
 
     private fun tick(api:LocalApi){
         if(api!==live)return
-        if(!monitor.poll(SystemClock.elapsedRealtime()){sample(api)}){
+        val detail=panel.takeIf{app.visible}
+        if(!monitor.poll(SystemClock.elapsedRealtime()){sample(api,detail)}){
             tunnel?.let{stop(it,"无法读取核心状态")}
             return
         }
         adaptive?.let { lab->
             try {
-                val rows=lab.tick()
-                state.update{it.copy(adaptive=rows)}
+                val showRows=detail==Cmd.Panel.ADAPTIVE
+                val rows=lab.tick(showRows)
+                if(showRows)state.update{it.copy(adaptive=rows)}
                 adaptiveErrors=0
             }catch(e:Exception){
                 if(++adaptiveErrors==3){
@@ -225,7 +282,7 @@ class Runtime(private val app:Roxi) {
         closeLab()
         val active=live!=null
         live?.let{api->
-            runCatching{sample(api)}
+            runCatching{sample(api)}.onFailure{sampler.publish()}
             live=null
         }
         if(active && reloading) Native.pauseForReload()

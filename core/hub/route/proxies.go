@@ -32,6 +32,7 @@ func proxyRouter() http.Handler {
 		r.Post("/handshake", checkRoxiNode)
 		r.Put("/ip-stack", updateRoxiDirectStack)
 		r.Post("/route-test", checkRoxiTarget)
+		r.Post("/route-step", stepRoxi)
 		r.Post("/rule-preview", previewRoxiDomain)
 		r.Put("/route-choices", updateRoxiChoices)
 		r.Get("/route-observations", getRoxiObservations)

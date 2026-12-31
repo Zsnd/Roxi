@@ -1,5 +1,6 @@
 package dev.roxi.app
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
 import org.junit.Assert.*
@@ -54,5 +55,85 @@ class TrafficTest {
         val t=Counters()
         assertTrue(runCatching{t.observe(sample(6,12).put("uploadTotal",0),500)}.isFailure)
         assertEquals(Totals(),t.total)
+    }
+
+    @Test fun backgroundAndFullSamplesShareOneBaseline(){
+        val t=Counters()
+        t.reset(0,true)
+        t.observe(sample(10,20),1000,"2026-12")
+        val totals=longArrayOf(70,140,15,30,40,80,7)
+        t.observe(totals,3000,"2027-01")
+        assertEquals(Bytes(20,40),t.speed)
+        assertEquals(Totals(Bytes(5,10),Bytes(20,40),Bytes(15,30)),t.month)
+        assertEquals(Totals(Bytes(15,30),Bytes(40,80),Bytes(15,30)),t.session)
+        t.saved()
+        totals[6]=0
+        t.observe(totals,4000,"2027-01")
+        assertFalse(t.dirty)
+        assertEquals(Bytes(),t.speed)
+        t.observe(sample(16,42).put("uploadTotal",73).put("downloadTotal",146),5000,"2027-01")
+        assertEquals(Bytes(3,6),t.speed)
+        assertEquals(Totals(Bytes(16,32),Bytes(42,84),Bytes(15,30)),t.total)
+    }
+
+    @Test fun invalidBackgroundSampleDoesNotAdvanceAccounting(){
+        val t=Counters()
+        t.observe(sample(1,2),1000,"2026-12")
+        t.saved()
+        for(bad in listOf(LongArray(6),LongArray(8),longArrayOf(3,6,1,2,2,4,-1),
+            longArrayOf(3,6,1,2,3,4,0),longArrayOf(3,6,1,-1,2,4,0))){
+            assertThrows(IllegalArgumentException::class.java){t.observe(bad,2000,"2027-01")}
+        }
+        assertFalse(t.dirty)
+        assertEquals(t.session,t.month)
+        t.observe(longArrayOf(7,14,3,6,4,8,0),3000,"2026-12")
+        assertEquals(Bytes(2,4),t.speed)
+    }
+
+    private fun row(id:String,failure:String="",dialEpoch:Long=0)=JSONObject()
+        .put("id",id).put("metadata",JSONObject().put("host","example.test"))
+        .put("failure",failure).put("dialEpoch",dialEpoch)
+
+    @Test fun backgroundDrainOnlyClosesTheReportedSockets(){
+        val active=JSONArray().put(row("keep")).put(row("end"))
+        val before=recent(JSONObject().put("connections",active),emptyList(),1)
+        assertSame(before,mergeClosed(JSONArray(),before,2))
+        val closed=JSONArray().put(row("end","dns")).put(row("end","dns")).put(row("short","dns"))
+        val after=mergeClosed(closed,before,2)
+        assertEquals(listOf("keep","end","short"),after.map{it.id})
+        assertSame(before.first(),after.first())
+        assertEquals(listOf(1L,1L,2L),after.map{it.epoch})
+        assertTrue(after.drop(1).none{it.active})
+        val resumed=recent(JSONObject().put("connections",JSONArray().put(row("keep"))),after,2)
+        assertEquals(after,resumed)
+    }
+
+    @Test fun backgroundFailureGroupsRespectPolicyBoundaries(){
+        fun drain(id:String,history:List<Flow>,epoch:Long=1,dial:Long=1)=
+            mergeClosed(JSONArray().put(row(id,"dns",dial)),history,epoch)
+        val first=drain("a",emptyList())
+        assertEquals(first,drain("a",first))
+        val grouped=drain("b",first)
+        assertEquals("b",grouped.single().id)
+        assertEquals(2,grouped.single().attempts)
+        assertEquals(2,drain("c",grouped,epoch=2).size)
+        assertEquals(2,drain("c",grouped,dial=2).size)
+        val success=mergeClosed(JSONArray().put(row("ok")),grouped,1)
+        assertEquals(3,drain("c",success).size)
+    }
+
+    @Test fun backgroundDrainBoundsHistoryAndPrioritizesLiveSockets(){
+        val closed=JSONArray()
+        repeat(100){closed.put(row("end-$it"))}
+        val history=mergeClosed(closed,emptyList(),1)
+        assertEquals(80,history.size)
+        assertEquals("end-79",history.last().id)
+        val active=JSONArray()
+        repeat(399){active.put(row("live-$it"))}
+        val before=recent(JSONObject().put("connections",active),emptyList(),1)
+        val after=mergeClosed(closed,before,1)
+        assertEquals(400,after.size)
+        assertEquals(before,after.take(399))
+        assertEquals("end-0",after.last().id)
     }
 }

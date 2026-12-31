@@ -337,6 +337,7 @@ func TestEmbeddedLifetime(t *testing.T) {
 			suspendAdaptive()
 			choices(current, 409)
 			choices(current+1, 204)
+			t.Run("adaptiveStep", checkMobileAdaptiveStep)
 		}
 		statistic.DefaultManager.PushUploaded(42)
 		resetNetwork()

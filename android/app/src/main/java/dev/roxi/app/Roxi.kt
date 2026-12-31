@@ -68,6 +68,7 @@ class Roxi:Application(){
             if(!ready)return@execute
             counts.roll()
             state.update{it.copy(month=counts.month)}
+            runtime.refreshDisplay()
             refresh(false)
         }
     }
@@ -193,6 +194,7 @@ class Roxi:Application(){
             if(!ready && cmd!=Cmd.Dismiss){error("本地配置暂不可用");return@execute}
             try{
                 when(cmd){
+                    is Cmd.Panel->runtime.display(cmd)
                     Cmd.Toggle->when(state.value.status){
                         Status.RUNNING->runtime.tunnel?.let{recovery.stop();runtime.stop(it)}
                         Status.STOPPED->main.post(requestVpn)

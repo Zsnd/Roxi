@@ -8,6 +8,27 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+// Exercise the original wire contract against the staged core independently
+// of its new decision engine. The application never requests raw observations.
+impl Core {
+    fn apply_choices(&self, lab: &roxi_routing::Lab) -> Result<()> {
+        self.publish_choices(&routing::Publication {
+            generation: lab.generation,
+            automatic: lab.active(),
+            choices: lab.choices(),
+            remembered: lab.seeds().to_vec(),
+        })
+    }
+    fn observations(&self) -> Result<roxi_routing::Report> {
+        Ok(self
+            .request(reqwest::Method::GET, "/proxies/HY2/route-observations")
+            .timeout(Duration::from_millis(900))
+            .send()?
+            .error_for_status()?
+            .json()?)
+    }
+}
+
 #[test]
 fn direct_ipv4_only_retries_until_acknowledged_and_skips_redundant_updates() {
     let mut stack = DirectIpStack::default();
@@ -185,6 +206,75 @@ fn interprets_live_connections() {
     assert!(!tracked("Match", "roxi-adaptive"));
     assert_eq!(conn.network, "UDP");
     assert!(connection(&json!({})).is_none());
+}
+
+#[test]
+#[ignore = "Authenticated loopback only. No system proxy, TUN or external endpoints."]
+fn route_step_round_trip_retries_and_revocation_are_generation_scoped() -> Result<()> {
+    let dir = TempDir::new()?;
+    let core = Core::start(dir.path(), &settings())?;
+    let seed = roxi_routing::Memory {
+        host: "cdn.example.com".into(),
+        process: "browser.exe".into(),
+        family: "v4".into(),
+        pin: "8.8.8.8".into(),
+        expires_ms: 0,
+    };
+    let mut request = RouteStep {
+        generation: 1,
+        sequence: 0,
+        begin: true,
+        views: false,
+        remembered: vec![
+            seed.clone(),
+            roxi_routing::Memory {
+                pin: "127.0.0.1".into(),
+                ..seed.clone()
+            },
+        ],
+        result: None,
+        failed: false,
+    };
+    let opened = core.route_step(&request)?.context("无法初始化分流")?;
+    assert_eq!(opened.memory, std::slice::from_ref(&seed));
+    assert!(opened.views.is_none() && opened.probe.is_none());
+    // A proposal is not itself permission to use the route.
+    assert_ne!(core.observations()?.generation, request.generation);
+    let initial = opened.publish.unwrap();
+    core.publish_choices(&initial)?;
+    assert_eq!(core.observations()?.generation, 1);
+    assert!(core.publish_choices(&initial).is_err());
+
+    request.begin = false;
+    request.remembered.clear();
+    request.sequence = 1;
+    request.views = true;
+    for _ in 0..2 {
+        let step = core.route_step(&request)?.context("重复步进应返回原应答")?;
+        assert_eq!(step.memory, std::slice::from_ref(&seed));
+        assert_eq!(step.views, Some(Vec::new()));
+        assert!(step.publish.is_none() && step.probe.is_none());
+    }
+    request.sequence = 3;
+    assert!(core.route_step(&request)?.is_none());
+    request.sequence = 2;
+    request.views = false;
+    let hidden = core.route_step(&request)?.context("无法后台步进")?;
+    assert_eq!(hidden.memory, [seed]);
+    assert!(hidden.views.is_none() && hidden.probe.is_none());
+    core.prepare_network_revoke(1)();
+    assert!(core.route_step(&request)?.is_none());
+    assert!(core.revoke_choices(1)?.is_empty());
+    assert!(core.publish_choices(&initial).is_err());
+    request.begin = true;
+    request.generation = 3;
+    request.sequence = 0;
+    let next = core.route_step(&request)?.context("无法重新初始化分流")?;
+    assert!(next.memory.is_empty());
+    core.publish_choices(&next.publish.unwrap())?;
+    assert_eq!(core.observations()?.generation, 3);
+    core.revoke_choices(3)?;
+    Ok(())
 }
 
 #[test]
