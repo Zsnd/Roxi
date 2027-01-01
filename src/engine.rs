@@ -31,6 +31,8 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
+pub(crate) const RULE_COUNT: usize = rules::PROVIDERS.len();
+
 const EXE_HASH: &str = "03917a8bd1841813cb6ab4a1ef32a9c3e2cbb457db1d2338a47bc0a6f1c135ab";
 const DLL_HASH: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 // Same target as v2rayN's default real connection test. Never use a URL

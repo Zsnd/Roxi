@@ -3,19 +3,19 @@ package dev.roxi.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.SystemClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -24,28 +24,58 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 
 @Composable
-private fun Note(text: String) {
-    Text(text, color = palette.onSurfaceVariant, fontSize = 13.sp, lineHeight = 20.sp)
-}
-
-@Composable
-internal fun Preference(title: String, detail: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold)
-            Note(detail)
+internal fun TroubleshootPage(state: UiState, check: () -> Unit, flows: () -> Unit, events: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("哪里出了问题？", Modifier.padding(start = 4.dp), fontSize = 28.sp, lineHeight = 36.sp,
+            color = ink, fontWeight = FontWeight.ExtraBold)
+        Column(Modifier.panel()) {
+            ProblemRow(Mark.Globe, "都连不上", "检查网络、服务器和代理出口", check)
+            PanelLine()
+            ProblemRow(Mark.Apps, "只有部分应用或网站异常", "查找连接，查看实际出口", flows)
         }
-        Switch(checked, change, enabled = enabled)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SectionHeading("最近异常", Modifier.weight(1f))
+            TextButton(onClick = events) {
+                Text("查看全部", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Glyph(Mark.Next, palette.primary, 18.dp)
+            }
+        }
+        val recent = state.events.filter { it.event.kind() != EventKind.Other }.take(2)
+        Column(Modifier.panel().clickable(role = Role.Button, onClick = events)) {
+            if (recent.isEmpty()) Empty("暂无异常记录") else Timeline(recent, compact = true)
+        }
     }
 }
 
 @Composable
-internal fun DiagnosticsPage(state: UiState, send: (Cmd) -> Unit) {
-    val context = LocalContext.current
-    val test = state.diagnosis
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+private fun ProblemRow(mark: Mark, title: String, subtitle: String, action: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action)
+        .heightIn(min = 80.dp).padding(16.dp, 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Glyph(mark, ink, 32.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 24.sp)
+            Text(subtitle, fontSize = 14.sp, lineHeight = 20.sp, color = palette.onSurfaceVariant)
+        }
+        Glyph(Mark.Next, ink, 20.dp)
+    }
+}
+
+private enum class EventKind { Failure, Recovery, Network, Other }
+
+private fun Event.kind() = when (this) {
+    Event.RESTORE_FAILED, Event.DNS_FAILED, Event.RULE_FAILED, Event.BACKUPS_FAILED,
+    Event.SWITCH_FAILED, Event.FRESH_FAILED, Event.CHECK_FAILED, Event.HANDSHAKE_FAILED,
+    Event.EXIT_FAILED, Event.DNS_TEST_FAILED, Event.FLOW_FAILED, Event.IPV6_TIMEOUT -> EventKind.Failure
+    Event.SERVER_FAILOVER, Event.RECONNECTED, Event.RECOVERED, Event.FRESH_RECOVERED, Event.BACKUP -> EventKind.Recovery
+    Event.NETWORK, Event.TRY_BACKUPS -> EventKind.Network
+    else -> EventKind.Other
+}
+
+@Composable
+private fun Timeline(items: List<TimelineItem>, compact: Boolean = false) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -54,94 +84,85 @@ internal fun DiagnosticsPage(state: UiState, send: (Cmd) -> Unit) {
             }
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Column(Modifier.panel().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Preference("主动探测", "关闭后暂停自动检查节点、测速和自适应分流，仍可手动诊断。",
-                    state.probes, !state.switching) { send(Cmd.Probes(it)) }
-                HorizontalDivider(color = palette.outlineVariant)
-                Preference("自动恢复 VPN", "系统回收进程、重启或升级后，尝试恢复先前开启的 VPN。手动停止或撤销授权后不恢复。",
-                    state.recover, !state.switching) { send(Cmd.Recover(it)) }
-            }
+    items.forEachIndexed { index, item ->
+        val kind = item.event.kind()
+        val (mark, tint) = when (kind) {
+            EventKind.Failure -> Mark.Alert to warningInk
+            EventKind.Recovery -> Mark.Check to goodInk
+            EventKind.Network -> Mark.Globe to palette.primary
+            EventKind.Other -> Mark.Info to palette.primary
         }
-        item {
-            Column(Modifier.panel().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("连接诊断", Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { send(Cmd.Test) },
-                        enabled = !state.testing && !state.switching && state.node != null) {
-                        Text(if (state.testing) "检测中" else "手动诊断")
-                    }
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                val line = Modifier.width(2.dp).weight(1f)
+                Spacer(if (!compact && index > 0) line.background(palette.outlineVariant) else line)
+                Box(Modifier.size(28.dp).background(tint.copy(alpha = 0.12f), CircleShape), Alignment.Center) {
+                    Glyph(mark, tint, 21.dp)
                 }
-                listOf("当前网络" to test.network, "节点 ICMP" to test.ping,
-                    "HY2 当前连接" to test.session, "HY2 新建握手" to test.handshake,
-                    "代理 DNS" to test.dns, "Google 出口" to test.primary, "Cloudflare 备用站" to test.backup
-                ).forEach { (name, result) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, Modifier.weight(1f), fontSize = 14.sp)
-                        Text(result, fontSize = 14.sp, color = if (result.endsWith("失败")) palette.error else palette.primary)
-                    }
-                }
-                Note("当前连接失效且新建握手成功时，Roxi 会自动重连。手动诊断还会检查出口，主站失败时再试备用站。仅在开启 VPN 且非全部直连时检查代理 DNS。")
+                Spacer(if (!compact && index < items.lastIndex) line.background(palette.outlineVariant) else line)
             }
-        }
-        item {
-            Column(Modifier.padding(horizontal = 4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("诊断时间线", Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                    TextButton(enabled = state.events.isNotEmpty(), onClick = {
-                        val text = state.timelineReport(now)
-                        context.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("Roxi", text))
-                    }) { Text("复制") }
-                    Tool(Mark.Trash, "清空时间线", state.events.isNotEmpty()) { send(Cmd.ClearEvents) }
+            Column(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth().heightIn(min = if (compact) 64.dp else 78.dp)
+                    .padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
+                    Hint(item.age(now))
+                    Text(item.event.label, fontWeight = FontWeight.SemiBold, fontSize = if (compact) 16.sp else 18.sp,
+                        lineHeight = if (compact) 22.sp else 24.sp)
                 }
-                Note("当前规则 ${ruleVersion(state.version)}。仅在内存中保留最近 60 条事件，复制时仅含规则版本、相对时间与事件类型。")
-            }
-        }
-        items(state.events) {
-            Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Hint(it.age(now))
-                Text(it.event.label, fontSize = 14.sp)
+                if (index < items.lastIndex) HorizontalDivider(color = palette.outlineVariant)
             }
         }
     }
 }
 
 @Composable
-internal fun PreviewPage(state: UiState, send: (Cmd) -> Unit) {
-    var input by remember { mutableStateOf("") }
-    val focus = LocalFocusManager.current
-    val ready = state.status == Status.RUNNING && state.mode == Mode.RULE
-    val result = state.preview?.takeIf { ready && it.input == input }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+internal fun EventsPage(state: UiState, send: (Cmd) -> Unit) {
+    val context = LocalContext.current
+    var confirming by remember { mutableStateOf(false) }
+    if (confirming) {
+        AlertDialog(onDismissRequest = { confirming = false }, title = { Text("清空最近事件？") },
+            text = { Text("此操作会清空诊断时间线，保留连接记录和流量统计。") },
+            confirmButton = {
+                TextButton(onClick = { confirming = false; send(Cmd.ClearEvents) }) {
+                    Text("清空", color = palette.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } })
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item { SectionHeading("诊断时间线") }
         item {
-            OutlinedTextField(input, { input = it.take(300) }, modifier = Modifier.fillMaxWidth(),
-                singleLine = true, shape = fieldShape, label = { Text("域名") },
-                placeholder = { Text("services.googleapis.cn") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
-        }
-        item {
-            Note("仅在本机匹配当前域名规则，不查询 DNS 或访问目标。实际连接还可能受应用、IP 和自适应分流影响。")
-        }
-        item {
-            Button(onClick = { focus.clearFocus(); send(Cmd.PreviewDomain(input)) },
-                enabled = ready && input.isNotBlank(), shape = fieldShape,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (ready) "预演分流" else "请先开启按规则模式的 VPN")
+            Column(Modifier.panel()) {
+                if (state.events.isEmpty()) Empty("暂无事件记录") else Timeline(state.events)
             }
         }
-        if (result != null) {
-            item {
-                Text(if (result.proxy) "预计走代理" else "预计直连", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Note("当前规则 "+ruleVersion(state.version)+"。"+if (result.adaptive) "命中默认出口，符合自适应分流条件。" else "按优先级排列，第一条生效。")
+        item {
+            Text("仅在内存中保留最近 60 条事件", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                fontSize = 14.sp, color = palette.onSurfaceVariant)
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(enabled = state.events.isNotEmpty(), onClick = {
+                    val text = state.timelineReport(SystemClock.elapsedRealtime())
+                    context.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("Roxi", text))
+                }) {
+                    Glyph(Mark.Copy)
+                    Spacer(Modifier.width(8.dp))
+                    Text("复制记录", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+                TextButton(enabled = state.events.isNotEmpty(), onClick = { confirming = true },
+                    colors = ButtonDefaults.textButtonColors(contentColor = palette.onSurfaceVariant)) {
+                    Glyph(Mark.Trash)
+                    Spacer(Modifier.width(8.dp))
+                    Text("清空记录", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
             }
-            itemsIndexed(result.candidates) { i, label ->
-                Text("${i+1}  $label", Modifier.panel().padding(16.dp),
-                    color = if (i == 0) palette.primary else palette.onSurfaceVariant)
-            }
+        }
+        item {
+            Text("当前规则 ${ruleVersion(state.version)}。仅复制规则版本、相对时间和事件类型。",
+                color = palette.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
 }

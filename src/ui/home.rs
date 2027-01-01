@@ -1,13 +1,162 @@
 use super::*;
 use crate::traffic::{Split, Traffic};
-use cpui::{Align, Gradient};
+use cpui::{Align, Font, LineCap, Path, Rect, Sizing, StrokeStyle};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(super) enum Period {
-    #[default]
     Total,
+    #[default]
     Month,
     Session,
+}
+
+fn selector_icon(ui: &mut Ui<'_>, icon: Icon) {
+    ui.canvas(24, 24).pointer_events_none().paint(|p| {
+        let ink = p.theme().foreground;
+        match icon {
+            Icon::Server => {
+                let mut slots = Path::new();
+                for y in [2., 14.] {
+                    slots.rounded_rect(Rect::new(2., y, 20., 8.), 2.5);
+                    for x in [6., 9.] {
+                        p.rounded(Rect::new(x - 0.9, y + 3.1, 1.8, 1.8), 0.9, ink);
+                    }
+                }
+                p.stroke_path(&slots, StrokeStyle::new(1.8), ink);
+            }
+            Icon::GitFork => {
+                for x in [5., 19.] {
+                    p.line(
+                        (12. + (x - 12.) * 0.2, 8.),
+                        (x + (12. - x) * 0.2, 16.),
+                        1.8,
+                        ink,
+                    );
+                    p.circle((x, 19.), 3., 1.8, ink);
+                }
+                p.circle((12., 5.), 3., 1.8, ink);
+            }
+            _ => p.icon(icon, Rect::new(0., 0., 24., 24.), ink),
+        }
+    });
+}
+
+fn selector(ui: &mut Ui<'_>, title: &str, icon: Icon, value: &str) -> bool {
+    ui.text(title).muted().text_size(16.5);
+    gap(ui, 6.);
+    let t = ui.theme();
+    let (clicked, area) = ui
+        .row()
+        .w_fill()
+        .h(46)
+        .items_center()
+        .gap(18)
+        .pl(15)
+        .pr(11)
+        .rounded(9)
+        .bg(t.surface)
+        .border(1, t.border_strong)
+        .hover(|s| s.bg(t.muted).border(1, t.accent))
+        .children_with_response(|ui| {
+            selector_icon(ui, icon);
+            ui.text(value).text_size(17).truncate().w_fill();
+            ui.with_theme(
+                Theme {
+                    spacing: 0.,
+                    control_height: 24.,
+                    ..t
+                },
+                |ui| {
+                    ui.button("")
+                        .w(24)
+                        .icon(Icon::ChevronDown)
+                        .aria_label(title)
+                        .aria_description(value)
+                        .ghost()
+                        .clicked()
+                },
+            )
+        });
+    if area.hovered() {
+        ui.set_cursor(cpui::CursorIcon::Pointer);
+    }
+    clicked || area.clicked()
+}
+
+fn choice(
+    ui: &mut Ui<'_>,
+    icon: Icon,
+    label: &str,
+    detail: &str,
+    chosen: bool,
+    locked: bool,
+) -> bool {
+    let t = ui.theme();
+    let (clicked, row) = ui
+        .row()
+        .w_fill()
+        .h(if detail.contains('\n') { 97 } else { 65 })
+        .px(16)
+        .gap(16)
+        .items_center()
+        .disabled(locked)
+        .rounded(8)
+        .hover(|s| s.bg(t.muted))
+        .children_with_response(|ui| {
+            ui.icon(icon).size(23);
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.row().items_center().gap(10).children(|ui| {
+                    ui.text(label).text_size(17).font_bold();
+                    if label == "TUN" {
+                        ui.badge("实验");
+                    }
+                });
+                ui.text(detail).text_size(14).muted().w_fill();
+            });
+            action(ui, 24, 30., label, |p| {
+                p.circle(
+                    (12., 15.),
+                    10.,
+                    1.6,
+                    if chosen { t.accent } else { t.border_strong },
+                );
+                if chosen {
+                    p.rounded(Rect::new(6., 9., 12., 12.), 6., t.accent);
+                }
+            })
+        });
+    if !locked && row.hovered() {
+        ui.set_cursor(cpui::CursorIcon::Pointer);
+    }
+    !locked && (row.clicked() || clicked)
+}
+
+// The B layout uses a stethoscope for troubleshooting.
+fn troubleshoot_button(ui: &mut Ui<'_>) -> bool {
+    action(ui, Sizing::FILL, 46., "排查问题", |p| {
+        let t = *p.theme();
+        let w = p.size().0;
+        let ink = t.secondary_foreground;
+        let bg = if p.response().hovered() {
+            t.secondary.mix(t.accent, 0.1)
+        } else {
+            t.secondary
+        };
+        p.rounded(Rect::new(0., 0., w, 46.), 9., bg);
+        let x = (w - 103.) / 2.;
+        let mut path = Path::new();
+        path.move_to(x + 4., 14.)
+            .line_to(x + 2., 14.)
+            .line_to(x + 2., 19.)
+            .cubic_to(x + 2., 27., x + 13., 27., x + 13., 19.)
+            .line_to(x + 13., 14.)
+            .line_to(x + 11., 14.)
+            .move_to(x + 7.5, 25.)
+            .cubic_to(x + 7.5, 35., x + 19., 35., x + 19., 26.);
+        p.stroke_path(&path, StrokeStyle::new(1.9).cap(LineCap::Round), ink);
+        p.circle((x + 19., 23.), 2.8, 1.9, ink);
+        p.text(Font::ui(17.5).bold(), (x + 33., 11.), "排查问题", ink);
+    })
 }
 
 impl UiState {
@@ -23,7 +172,7 @@ impl UiState {
         };
         ui.row()
             .w_fill()
-            .px(14)
+            .px(10)
             .h(46)
             .gap(8)
             .items_center()
@@ -39,10 +188,12 @@ impl UiState {
                 ui.icon(Icon::Download)
                     .size(18)
                     .text_color(t.secondary_foreground);
-                ui.text(format!("发现新版 Roxi v{version}"))
+                ui.text(format!("发现新版 v{version}"))
+                    .truncate()
+                    .w_fill()
                     .font_semibold()
                     .text_color(t.secondary_foreground);
-                ui.spacer();
+
                 if state.admin {
                     ui.text("请以普通权限重开后更新").text_sm();
                 } else if ui
@@ -58,400 +209,363 @@ impl UiState {
     }
 
     pub(super) fn home(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
-        if state.repair_only && !state.recovery {
-            if ui
-                .button("恢复配置")
-                .primary()
-                .icon(Icon::Wrench)
-                .disabled(state.busy)
-                .clicked()
-            {
-                self.navigate(Page::Network);
-            }
+        if state.recovery && !state.connected && !state.connecting {
+            self.recovery(ui, state, send);
+            return;
+        }
+        if state.repair_only {
+            self.backup(ui, state, send);
             return;
         }
         Self::update_notice(ui, state, send);
         let settings = &state.settings;
-        let configured = settings.server.is_some();
-        let t = ui.theme();
-        let tint = if t.is_dark() { 0x3a3164 } else { 0xe3e2ff };
-        let heading = match (state.connecting, state.connected, configured) {
-            (true, _, _) if state.cancelling => "正在取消",
-            (true, _, _) => "正在连接",
-            (_, true, _) if state.node_unhealthy() => "节点异常，将重试",
-            (_, true, _) if state.node_health == Some(NodeHealth::CurrentOnly) => {
-                "已连接，新建失败"
+        let Some(server) = settings.server.as_ref() else {
+            ui.text("支持 Hysteria 2 配置").text_size(16).muted();
+            gap(ui, 34.);
+            if primary(ui, "粘贴链接", Some(Icon::Clipboard), state.busy) {
+                self.paste(ui);
             }
-            (_, true, _) if matches!(state.node_health, Some(NodeHealth::Reconnected(_))) => {
-                "已自动重连"
-            }
-            (_, true, _) => "已连接",
-            _ if state.recovery => "需要恢复网络",
-            (_, _, false) => "添加你的服务器",
-            _ => "未连接",
-        };
-        ui.column()
-            .w_fill()
-            .p(14)
-            .gap(8)
-            .rounded(18)
-            .bg_gradient(Gradient::linear(105., t.surface, Color::hex(tint)))
-            .border(1, t.border)
-            .children(|ui| {
-                ui.row().w_fill().items_center().gap(12).children(|ui| {
-                    ui.column().w_fill().gap(5).children(|ui| {
-                        ui.text(heading).text_size(25).font_bold();
-                        if !state.node_ping.is_empty() {
-                            ui.text(&state.node_ping).text_sm().tabular_nums(true);
-                        }
-                        if state.connected
-                            && settings.policy != Policy::Direct
-                            && !state.exit_delay.is_empty()
-                        {
-                            ui.text(&state.exit_delay).text_sm().tabular_nums(true);
-                        }
-                    });
-                    mascot(ui);
-                });
-                ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    if state.recovery && !state.connected && !state.connecting {
-                        if ui
-                            .button("检查并恢复网络")
-                            .primary()
-                            .icon(Icon::Wrench)
-                            .large()
-                            .disabled(state.busy)
-                            .clicked()
-                        {
-                            send(Action::Repair);
-                        }
-                        if !state.admin
-                            && ui
-                                .button("管理员重启")
-                                .outline()
-                                .icon(Icon::Shield)
-                                .clicked()
-                        {
-                            send(Action::Elevate);
-                        }
-                    } else if !configured && !state.connected && !state.connecting {
-                        if ui
-                            .button("导入 YAML")
-                            .large()
-                            .primary()
-                            .icon(Icon::FolderOpen)
-                            .clicked()
-                        {
-                            self.pick_yaml(ui);
-                        }
-                        if ui
-                            .button("导入链接")
-                            .large()
-                            .outline()
-                            .icon(Icon::Clipboard)
-                            .clicked()
-                        {
-                            self.paste(ui);
-                        }
-                        if ui
-                            .button("手动配置")
-                            .large()
-                            .ghost()
-                            .icon(Icon::Plus)
-                            .clicked()
-                        {
-                            self.navigate(Page::Server);
-                        }
-                    } else if state.connecting || state.connected {
-                        let label = if state.connecting {
-                            "取消连接"
-                        } else {
-                            "停止"
-                        };
-                        if ui
-                            .button(label)
-                            .large()
-                            .w(130)
-                            .outline()
-                            .icon(Icon::Power)
-                            .disabled(state.cancelling)
-                            .clicked()
-                        {
-                            send(Action::Disconnect);
-                        }
-                        if state.connecting {
-                            ui.spinner();
-                        }
-                    } else if ui
-                        .button("启动")
-                        .large()
-                        .primary()
-                        .w(130)
-                        .icon(Icon::Power)
-                        .disabled(state.busy)
-                        .clicked()
-                    {
-                        send(Action::Connect);
-                    }
-                    if configured
-                        && !state.connecting
-                        && (!state.recovery || state.connected)
-                        && ui
-                            .button("测延迟")
-                            .large()
-                            .ghost()
-                            .icon(Icon::Timer)
-                            .disabled(state.busy || state.testing)
-                            .clicked()
-                    {
-                        send(Action::MeasureLatency);
-                    }
-                });
-            });
-        if let Some(server) = &settings.server {
-            ui.row()
+            gap(ui, 17.);
+            if ui
+                .button("导入 YAML 文件")
+                .icon(Icon::Folder)
+                .large()
                 .w_fill()
-                .items_center()
-                .gap(10)
-                .px(4)
-                .children(|ui| {
-                    ui.icon(Icon::Server)
-                        .text_color(t.muted_foreground)
-                        .size(19);
-                    ui.column().w_fill().gap(3).children(|ui| {
-                        ui.text(if server.name.is_empty() {
-                            &server.host
-                        } else {
-                            &server.name
-                        })
-                        .font_semibold()
-                        .truncate()
-                        .w_fill();
-                    });
-                    if ui
-                        .button(if settings.backups.is_empty() {
-                            "服务器列表"
-                        } else {
-                            "切换服务器"
-                        })
-                        .small()
-                        .outline()
-                        .clicked()
-                    {
-                        self.navigate(Page::Server);
-                    }
-                    if ui
-                        .button("编辑服务器")
-                        .ghost()
-                        .icon(Icon::Edit)
-                        .small()
-                        .clicked()
-                    {
-                        self.navigate(Page::Server);
-                        self.edit_server(Some(server));
+                .outline()
+                .disabled(state.busy)
+                .clicked()
+            {
+                self.pick_yaml(ui);
+            }
+            gap(ui, 17.);
+            if ui
+                .button("手动填写")
+                .icon(Icon::Edit)
+                .large()
+                .w_fill()
+                .outline()
+                .disabled(state.busy)
+                .clicked()
+            {
+                self.navigate(Page::Server);
+            }
+            gap(ui, ui.window_size().1.min(530.) - 418.);
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                ui.column().w_fill().children(|ui| {
+                    if entry(ui, Icon::Archive, "从备份恢复", "") {
+                        self.navigate(Page::Backup);
                     }
                 });
+                if ui
+                    .button("设置")
+                    .icon(Icon::Gear)
+                    .icon_only()
+                    .tooltip("设置")
+                    .ghost()
+                    .clicked()
+                {
+                    self.navigate(Page::Settings);
+                }
+            });
+            return;
+        };
+        let name = if server.name.is_empty() {
+            &server.host
+        } else {
+            &server.name
+        };
+        gap(ui, 13.);
+        if selector(ui, "服务器", Icon::Server, name) {
+            self.navigate(Page::Server);
         }
-        ui.card()
-            .p(CARD_PADDING)
-            .rounded(14)
-            .gap(10)
-            .children(|ui| {
-                let mut capture = settings.capture;
-                if ui
-                    .segmented(&mut capture)
-                    .w_fill()
-                    .aria_label("接管方式")
-                    .children(|group| {
-                        group
-                            .item(Capture::System, "系统代理")
-                            .icon(Icon::Monitor)
-                            .disabled(state.busy || state.recovery);
-                        group
-                            .item(Capture::Tun, "TUN")
-                            .icon(Icon::Shield)
-                            .disabled(state.busy || state.recovery);
-                    })
-                {
-                    if state.connected && capture == Capture::Tun && !state.admin {
-                        self.notice = Some(
-                            "TUN 需要管理员权限。请先停止系统代理，再选择 TUN 并启动。".into(),
-                        );
-                    } else {
-                        send(Action::Save(Settings {
-                            capture,
-                            ..settings.clone()
-                        }));
-                    }
-                }
-                let mut policy = settings.policy;
-                if ui
-                    .segmented(&mut policy)
-                    .w_fill()
-                    .large()
-                    .aria_label("分流策略")
-                    .children(|s| {
-                        for (mode, icon) in [
-                            (Policy::Rule, Icon::GitBranch),
-                            (Policy::Global, Icon::Globe),
-                            (Policy::Direct, Icon::ArrowUpRight),
-                        ] {
-                            s.item(mode, mode.label()).icon(icon).disabled(state.busy);
-                        }
-                    })
-                {
-                    send(Action::Save(Settings {
-                        policy,
-                        ..settings.clone()
-                    }));
-                }
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    if ui
-                        .button(if self.draft.is_some() {
-                            "继续编辑"
-                        } else {
-                            "添加规则"
-                        })
-                        .icon(Icon::Plus)
-                        .outline()
-                        .small()
-                        .disabled(state.busy)
-                        .clicked()
-                    {
-                        self.navigate(Page::Exceptions);
-                        self.draft.get_or_insert_default();
-                    }
-                    if ui
-                        .button(format!("手动规则  {}", settings.rules.len()))
-                        .ghost()
-                        .small()
-                        .icon_end(Icon::ChevronRight)
-                        .clicked()
-                    {
-                        self.navigate(Page::Exceptions);
-                    }
-                    self.adaptive_entry(ui, state);
-                    ui.spacer();
-                    let feedback = state.update_feedback.and_then(|(until, label)| {
-                        let remaining = until.checked_duration_since(std::time::Instant::now())?;
-                        ui.request_repaint_after(remaining);
-                        Some(label)
-                    });
-                    let label = if state.updating {
-                        "更新中…"
-                    } else if state.pending_rules() {
-                        "重新加载"
-                    } else if state.update_issue.is_some() {
-                        "重试更新"
-                    } else {
-                        feedback.unwrap_or("更新规则")
-                    };
-                    if ui
-                        .button(label)
-                        .icon(if feedback.is_some() {
-                            Icon::Check
-                        } else {
-                            Icon::Refresh
-                        })
-                        .ghost()
-                        .small()
-                        .disabled(
-                            state.busy
-                                || state.updating
-                                || state.repair_only
-                                || state.app_update == AppUpdate::Preparing
-                                || feedback.is_some(),
-                        )
-                        .clicked()
-                    {
-                        send(Action::Update);
-                    }
-                });
-            });
-        let session = &state.traffic;
-        let total = &state.cumulative;
-        let has_session = state.connected || session.up.total > 0 || session.down.total > 0;
-        let has_history = total.up.total > 0 || total.down.total > 0;
-        if has_session || has_history {
-            ui.card().p(CARD_PADDING).rounded(14).gap(8).children(|ui| {
-                ui.row().w_fill().items_center().children(|ui| {
-                    let label = if state.connected {
-                        "本次流量"
-                    } else {
-                        "上次流量"
-                    };
-                    if state.traffic_read_only {
-                        ui.heading(label);
-                    } else {
-                        if !has_session && self.traffic_period == Period::Session {
-                            self.traffic_period = Period::Total;
-                        }
-                        ui.segmented(&mut self.traffic_period)
-                            .small()
-                            .aria_label("流量范围")
-                            .children(|group| {
-                                group.item(Period::Total, "累计流量");
-                                group.item(Period::Month, "本月流量");
-                                if has_session {
-                                    group.item(Period::Session, label);
-                                }
-                            });
-                    }
-                    ui.spacer();
-                    if state.connected {
-                        self.connections(ui, state);
-                    }
-                });
-                let counts = match self.traffic_period {
-                    _ if state.traffic_read_only => session,
-                    Period::Session => session,
-                    Period::Month => &state.monthly.counts,
-                    Period::Total => total,
-                };
-                let t = &Traffic {
-                    up: counts.up,
-                    down: counts.down,
-                    ..*session
-                };
-                ui.row().w_fill().gap(4).items_center().children(|ui| {
-                    ui.text("出口").w(50).muted().text_sm();
-                    for caption in ["下载速度", "上传速度", "下载量", "上传量"] {
-                        ui.text(caption)
-                            .w_fill()
-                            .text_align(Align::End)
-                            .muted()
-                            .text_sm();
-                    }
-                });
-                for exit in [Exit::Proxy, Exit::Direct] {
-                    if traffic_row(ui, t, Line::Route(exit), state.connected) {
-                        self.connection_filter = connections::Filter::for_exit(exit);
-                        self.navigate(Page::Connections);
-                    }
-                }
-                if t.down.other > 0
-                    || t.up.other > 0
-                    || t.up_speed.other > 0
-                    || t.down_speed.other > 0
-                {
-                    traffic_row(ui, t, Line::Other, false);
-                }
-                ui.separator();
-                traffic_row(ui, t, Line::Total, false);
-            });
+        gap(ui, 18.5);
+        if selector(ui, "接管方式", Icon::Monitor, settings.capture.label()) {
+            self.navigate(Page::Capture);
+        }
+        gap(ui, 18.5);
+        if selector(ui, "分流模式", Icon::GitFork, settings.policy.label()) {
+            self.navigate(Page::Policy);
+        }
+        gap(ui, (ui.window_size().1 - 456.).clamp(23., 86.));
+        ui.row().w_fill().items_center().gap(12).children(|ui| {
+            if troubleshoot_button(ui) {
+                self.navigate(Page::Trouble);
+            }
+            if action(ui, 138, 46., "设置", |p| {
+                let t = *p.theme();
+                let hover = p.response().hovered();
+                p.rounded(
+                    Rect::new(0., 0., 138., 46.),
+                    9.,
+                    if hover { t.accent } else { t.border_strong },
+                );
+                p.rounded(
+                    Rect::new(1., 1., 136., 44.),
+                    8.,
+                    if hover { t.muted } else { t.surface },
+                );
+                p.icon(Icon::Gear, Rect::new(33., 11., 24., 24.), t.foreground);
+                p.text(Font::ui(17.5).bold(), (67., 11.), "设置", t.foreground);
+            }) {
+                self.navigate(Page::Settings);
+            }
+        });
+    }
+
+    pub(super) fn capture(
+        &mut self,
+        ui: &mut Ui<'_>,
+        state: &Snapshot,
+        send: &mut dyn FnMut(Action),
+    ) {
+        let locked = state.connected
+            || state.busy
+            || state.recovery
+            || state.connecting
+            || state.repair_only;
+        let selected = self.capture.unwrap_or(state.settings.capture);
+        gap(ui, 20.);
+        if panel(ui, |ui| {
+            choice(
+                ui,
+                Icon::Monitor,
+                "系统代理",
+                "仅接管使用系统代理的程序",
+                selected == Capture::System,
+                locked,
+            )
+        }) {
+            self.capture = Some(Capture::System);
+        }
+        gap(ui, 19.);
+        if panel(ui, |ui| {
+            choice(
+                ui,
+                Icon::Layers,
+                "TUN",
+                "通过虚拟网卡接管流量，支持 UDP\n需要管理员权限，将调整路由和 DNS",
+                selected == Capture::Tun,
+                locked,
+            )
+        }) {
+            self.capture = Some(Capture::Tun);
+        }
+        gap(ui, 29.);
+        note(ui, "切换前请先停止代理");
+        gap(ui, 64.);
+        if primary(
+            ui,
+            "确定",
+            None,
+            locked && selected != state.settings.capture,
+        ) {
+            if selected != state.settings.capture {
+                send(Action::Save(Settings {
+                    capture: selected,
+                    ..state.settings.clone()
+                }));
+            }
+            self.back();
         }
     }
 
-    fn connections(&mut self, ui: &mut Ui<'_>, state: &Snapshot) {
-        if ui
-            .button(format!("最近连接  {}", state.recent.len()))
-            .ghost()
-            .icon(Icon::History)
-            .icon_end(Icon::ChevronRight)
-            .clicked()
-        {
-            self.navigate(Page::Connections);
+    pub(super) fn policy(
+        &mut self,
+        ui: &mut Ui<'_>,
+        state: &Snapshot,
+        send: &mut dyn FnMut(Action),
+    ) {
+        gap(ui, 7.);
+        panel(ui, |ui| {
+            for (policy, icon, detail) in [
+                (Policy::Rule, Icon::GitFork, "按目标或程序选择出口"),
+                (Policy::Global, Icon::Globe, "本机和内网除外"),
+                (Policy::Direct, Icon::ArrowRight, "仍接管流量，使用当前网络"),
+            ] {
+                if policy != Policy::Rule {
+                    divider(ui);
+                }
+                let current = policy == state.settings.policy;
+                if choice(
+                    ui,
+                    icon,
+                    policy.label(),
+                    detail,
+                    current,
+                    state.busy || state.repair_only,
+                ) && !current
+                {
+                    send(Action::Save(Settings {
+                        policy,
+                        ..state.settings.clone()
+                    }));
+                }
+            }
+        });
+        gap(ui, 20.);
+        panel(ui, |ui| {
+            if entry(ui, Icon::Filter, "自定义规则", "") {
+                self.navigate(Page::Exceptions);
+            }
+            divider(ui);
+            if entry(ui, Icon::Layers, "规则库", "") {
+                self.navigate(Page::Library);
+            }
+            divider(ui);
+            if entry(ui, Icon::Play, "域名预演", "") {
+                self.navigate(Page::Rehearsal);
+            }
+        });
+    }
+
+    pub(super) fn traffic(
+        &mut self,
+        ui: &mut Ui<'_>,
+        state: &Snapshot,
+        _send: &mut dyn FnMut(Action),
+    ) {
+        gap(ui, 12.);
+        let period = &mut self.traffic_period;
+        if !state.traffic_read_only {
+            ui.segmented(period)
+                .w_fill()
+                .aria_label("流量范围")
+                .children(|s| {
+                    s.item(
+                        Period::Session,
+                        if state.connected { "本次" } else { "上次" },
+                    );
+                    s.item(Period::Month, "本月");
+                    s.item(Period::Total, "累计");
+                });
         }
+        let session = &state.traffic;
+        let (label, counts) = match *period {
+            _ if state.traffic_read_only => ("会话流量", session),
+            Period::Session => (
+                if state.connected {
+                    "本次流量"
+                } else {
+                    "上次流量"
+                },
+                session,
+            ),
+            Period::Month => ("本月流量", &state.monthly.counts),
+            Period::Total => ("累计流量", &state.cumulative),
+        };
+        let amount = |line: Line| {
+            line.amount(counts.up)
+                .saturating_add(line.amount(counts.down))
+        };
+        let total = amount(Line::Total);
+        let proxy = amount(Line::Route(Exit::Proxy));
+        let direct = amount(Line::Route(Exit::Direct));
+        let t = ui.theme();
+        let aqua = Color::hex(if t.is_dark() { 0x70e4d9 } else { 0x52b7b1 });
+        gap(ui, 22.);
+        panel(ui, |ui| {
+            ui.column().w_fill().p(20).gap(13).children(|ui| {
+                ui.text(label).text_size(17).muted();
+                ui.text(bytes(total)).text_size(36).font_bold();
+                ui.canvas(Sizing::FILL, 10)
+                    .pointer_events_none()
+                    .paint(|p| {
+                        let w = p.size().0;
+                        p.rounded(Rect::new(0., 0., w, 10.), 5., t.muted);
+                        if total != 0 {
+                            let portion = |n: u64| w * (n as f64 / total as f64) as f32;
+                            p.rounded(
+                                Rect::new(0., 0., portion(proxy.saturating_add(direct)), 10.),
+                                5.,
+                                aqua,
+                            );
+                            p.rounded(Rect::new(0., 0., portion(proxy), 10.), 5., t.accent);
+                        }
+                    });
+                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    for (exit, count, color) in
+                        [(Exit::Proxy, proxy, t.accent), (Exit::Direct, direct, aqua)]
+                    {
+                        ui.row().w_fill().items_center().gap(5).children(|ui| {
+                            ui.column()
+                                .size(10, 10)
+                                .rounded(5)
+                                .bg(color)
+                                .children(|_| {});
+                            let label = format!("{} {}", exit.label(), bytes(count));
+                            if state.connected {
+                                if ui.button(&label).link().aria_label(exit.label()).clicked() {
+                                    self.connection_filter = connections::Filter::for_exit(exit);
+                                    self.navigate(Page::Connections);
+                                }
+                            } else {
+                                ui.text(label).font_semibold();
+                            }
+                        });
+                    }
+                });
+                if amount(Line::Other) > 0 {
+                    ui.text(format!("其他 {}", bytes(amount(Line::Other))))
+                        .muted();
+                }
+                ui.separator();
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.icon(Icon::ArrowUp).text_color(t.accent);
+                    ui.text(format!("上传 {}", bytes(counts.up.total))).w_fill();
+                    ui.icon(Icon::ArrowDown).text_color(t.accent);
+                    ui.text(format!("下载 {}", bytes(counts.down.total)))
+                        .w_fill();
+                });
+            });
+        });
+        gap(ui, 18.);
+        note(
+            ui,
+            if state.traffic_read_only {
+                "流量历史无法读取，仅显示会话流量。"
+            } else {
+                "按实际出口统计，本月流量跨月重新计数。"
+            },
+        );
+        gap(ui, 20.);
+        panel(ui, |ui| {
+            if entry(ui, Icon::List, "连接记录", "") {
+                self.connection_filter = Default::default();
+                self.navigate(Page::Connections);
+            }
+        });
+        gap(ui, 14.);
+        ui.collapsible("分项流量与实时速度").children(|ui| {
+            let values = Traffic {
+                up: counts.up,
+                down: counts.down,
+                ..*session
+            };
+            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                ui.text("出口").w(50).muted().text_sm();
+                for caption in ["下载速度", "上传速度", "下载量", "上传量"] {
+                    ui.text(caption)
+                        .w_fill()
+                        .text_align(Align::End)
+                        .muted()
+                        .text_sm();
+                }
+            });
+            for line in [
+                Line::Route(Exit::Proxy),
+                Line::Route(Exit::Direct),
+                Line::Other,
+                Line::Total,
+            ] {
+                if !matches!(line, Line::Other)
+                    || amount(line) > 0
+                    || session.down_speed.other > 0
+                    || session.up_speed.other > 0
+                {
+                    traffic_row(ui, &values, line);
+                }
+            }
+        });
     }
 }
 
@@ -488,19 +602,9 @@ impl Line {
     }
 }
 
-fn traffic_row(ui: &mut Ui<'_>, t: &Traffic, line: Line, clickable: bool) -> bool {
-    let mut clicked = false;
+fn traffic_row(ui: &mut Ui<'_>, t: &Traffic, line: Line) {
     ui.row().w_fill().gap(4).items_center().children(|ui| {
         match line {
-            Line::Route(exit) if clickable => {
-                clicked = ui
-                    .button(exit.label())
-                    .link()
-                    .small()
-                    .w(50)
-                    .icon_end(Icon::ChevronRight)
-                    .clicked();
-            }
             Line::Route(exit) => {
                 ui.text(exit.label()).font_semibold().w(50);
             }
@@ -533,41 +637,5 @@ fn traffic_row(ui: &mut Ui<'_>, t: &Traffic, line: Line, clickable: bool) -> boo
                 Line::Route(_) => {}
             }
         }
-    });
-    clicked
-}
-
-fn mascot(ui: &mut Ui<'_>) {
-    use cpui::{Bitmap, FillRule, Path};
-    use std::sync::LazyLock;
-    // Reuse the same bitmap key so the renderer can cache each display scale.
-    static FOX: LazyLock<Bitmap> = LazyLock::new(|| {
-        Bitmap::from_rgba(128, 128, crate::mark::rgba(128, true)).expect("128px 应用图标")
-    });
-    ui.stack().center().children(|ui| {
-        ui.canvas(138, 94).pointer_events_none().paint(|p| {
-            let accent = p.theme().accent;
-            let pink = Color::hex(if p.theme().is_dark() {
-                0xff94ca
-            } else {
-                0xec72ad
-            });
-            for (x, y, r, ink) in [
-                (12., 31., 9., accent),
-                (20., 17., 4., pink),
-                (123., 58., 8., pink),
-                (129., 46., 4., accent),
-            ] {
-                let mut star = Path::new();
-                star.move_to(x, y - r)
-                    .quad_to(x, y, x + r * 0.82, y)
-                    .quad_to(x, y, x, y + r)
-                    .quad_to(x, y, x - r * 0.82, y)
-                    .quad_to(x, y, x, y - r)
-                    .close();
-                p.fill_path(&star, FillRule::NonZero, ink);
-            }
-        });
-        ui.image(&FOX).size(90, 90).alt("小狐狸 Roxi");
     });
 }

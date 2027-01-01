@@ -205,9 +205,12 @@ impl App for Desktop {
                     s.cancelling = self.state.cancelling && s.connecting;
                     self.state = *s;
                 }
-                Event::Interrupted(cause) => interruption = Some(cause),
+                Event::Interrupted(cause) => {
+                    self.view.connection_event();
+                    interruption = Some(cause);
+                }
                 Event::ServerChanged { automatic } => {
-                    self.view.server_changed();
+                    self.view.connection_event();
                     if !self.quitting
                         && !self
                             .tray
@@ -238,6 +241,7 @@ impl App for Desktop {
                 tray::Command::Show => show = true,
                 tray::Command::Connect | tray::Command::Disconnect => {
                     if let Some(action) = command.connection_action(&self.state) {
+                        self.view.connection_event();
                         service.dispatch(&mut self.state, action);
                     }
                 }
@@ -370,7 +374,7 @@ fn check_offscreen(state: Snapshot) -> Result<()> {
     };
     let mut context = cpui::Context::new(ui::themes().0);
     context.set_locale(cpui::Locale::zh_cn());
-    let mut target = cpui::Offscreen::new(640., 640., 1.)?;
+    let mut target = cpui::Offscreen::new(ui::WINDOW_WIDTH as f32, ui::WINDOW_HEIGHT as f32, 1.)?;
     ensure!(
         context.frame(&mut target, &mut preview).drawn,
         "首页绘制失败"
@@ -446,8 +450,8 @@ fn run(smoke: bool) -> Result<()> {
     let (light, dark) = ui::themes();
     let options = cpui::Options::new("Roxi")
         .decorations(false)
-        .size(640, 640)
-        .min_size(530, 500)
+        .size(ui::WINDOW_WIDTH, ui::WINDOW_HEIGHT)
+        .min_size(640, 480)
         .locale(cpui::Locale::zh_cn())
         .themes(light, dark);
     let status = smoke.then(|| Rc::new(Cell::new(TrayCheck::Close)));

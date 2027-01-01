@@ -16,6 +16,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.ViewModel
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.flow.update
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicReference
 
@@ -40,13 +42,25 @@ private class Document(private val resolver:ContentResolver,private val uri:Uri)
     }
 }
 
-class ImportState:ViewModel(){var draft:Node?=null}
+internal fun ClipboardManager.serverLink(): String? {
+    val clip = primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    val item = clip.getItemAt(0)
+    return item.text?.toString()?.takeIf { it.isNotBlank() }
+        ?: item.uri?.takeIf { it.scheme?.lowercase() in listOf("hy2", "hysteria2") }?.toString()
+}
+
+class MainScreenState:ViewModel(){
+    var draft:Node?=null
+    val consentDenied = mutableStateOf(false)
+}
 
 class MainActivity:ComponentActivity(){
     private val app get()=application as Roxi
     private var openingScanner=false
-    private val importer by viewModels<ImportState>()
+    private val screenState by viewModels<MainScreenState>()
     private val consent=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){
+        screenState.consentDenied.value=it.resultCode!=RESULT_OK
         if(it.resultCode==RESULT_OK)app.permitted()
     }
     private val camera=registerForActivityResult(ActivityResultContracts.RequestPermission()){granted->
@@ -68,22 +82,32 @@ class MainActivity:ComponentActivity(){
         }
     }
     private val ca=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        val draft=importer.draft
-        importer.draft=null
+        val draft=screenState.draft
+        cancelImport()
         if(draft!=null&&uri!=null){
+            app.state.update{it.copy(readingCa=true)}
             val source=Document(application.contentResolver,uri)
             app.imports.submit(source::cancel){
                 val cert=source.text()
                 Profiles.checkCert(cert)
                 draft.copy(ca=cert)
             }
-        }
+        }else if(uri!=null)app.error("导入已失效，请重新选择证书")
+        else if(draft!=null)app.error("已取消选择，证书未更改")
+    }
+    private fun cancelImport(){
+        app.imports.cancel()
+        screenState.draft=null
+        app.state.update{it.copy(readingCa=false)}
     }
     private fun requestVpn(){
         if(isFinishing||isDestroyed)return
         try{
             val intent=VpnService.prepare(this)
-            if(intent==null)app.permitted() else consent.launch(intent)
+            if(intent==null){
+                screenState.consentDenied.value=false
+                app.permitted()
+            }else consent.launch(intent)
         }catch(_:Exception){app.error("无法申请 VPN 权限")}
     }
     private fun send(cmd:Cmd) {
@@ -93,32 +117,39 @@ class MainActivity:ComponentActivity(){
                     if(!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){
                         app.error("设备没有可用相机，请改用粘贴链接")
                     }else{
-                        app.imports.cancel()
+                        cancelImport()
                         camera.launch(Manifest.permission.CAMERA)
                         openingScanner=true
                     }
                 }
-                Cmd.ImportYaml->{app.imports.cancel();yaml.launch(arrayOf("*/*"))}
+                Cmd.ImportYaml->{cancelImport();yaml.launch(arrayOf("*/*"))}
                 Cmd.ImportLink->{
-                    val clip=getSystemService(ClipboardManager::class.java).primaryClip
-                    val content=clip?.takeIf{it.itemCount>0}?.getItemAt(0)?.text.toString()
+                    cancelImport()
+                    val content=getSystemService(ClipboardManager::class.java).serverLink().orEmpty()
                     app.imports.submit{Profiles.link(content)}
                 }
-                is Cmd.ImportCa->{app.imports.cancel();importer.draft=cmd.node;ca.launch(arrayOf("*/*"))}
-                Cmd.CancelImport->app.imports.cancel()
+                is Cmd.ImportCa->{cancelImport();screenState.draft=cmd.node;ca.launch(arrayOf("*/*"))}
+                Cmd.CancelImport->cancelImport()
                 else->app.send(cmd,::requestVpn)
             }
-        }catch(_:Exception){app.error("无法读取，请重试")}
+        }catch(_:Exception){
+            if(cmd is Cmd.ImportCa)cancelImport()
+            app.error("无法读取，请重试")
+        }
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent {RoxiApp(app.state.collectAsStateWithLifecycle().value,::send)}
+        setContent {
+            RoxiApp(app.state.collectAsStateWithLifecycle().value,::send,screenState.consentDenied.value){
+                screenState.consentDenied.value=false
+            }
+        }
     }
     override fun onResume(){super.onResume();openingScanner=false;app.resume()}
     override fun onPause(){app.visible=false;super.onPause()}
     override fun onDestroy(){
-        if(isFinishing)app.imports.cancel()
+        if(isFinishing)cancelImport()
         super.onDestroy()
     }
 }

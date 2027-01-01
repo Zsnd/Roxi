@@ -38,7 +38,7 @@ data class UiState(
     val flows:List<Flow> = emptyList(),val adaptive:List<String> = emptyList(),
     val latency:String="—",val exitDelay:String="—", val testing:Boolean=false,
     val version:String="内置",val updating:Boolean=false,
-    val draft:ImportedNode?=null,val message:String="",
+    val draft:ImportedNode?=null,val readingCa:Boolean=false,val message:String="",
     val backups:List<Node> = emptyList(),val autoSwitch:Boolean=false,
     val serverRevision:Long=0,val serverResult:ServerResult?=null,
     val health:NodeHealth=NodeHealth.CHECKING,val ruleResult:RuleResult?=null,

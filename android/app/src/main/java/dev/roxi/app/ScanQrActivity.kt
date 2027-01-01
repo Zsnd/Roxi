@@ -1,6 +1,7 @@
 package dev.roxi.app
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
@@ -17,18 +18,27 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.util.concurrent.Executors
 
@@ -51,7 +61,7 @@ class ScanQrActivity : ComponentActivity() {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
-        setContent { RoxiTheme { Scanner(finder, ::finish) } }
+        setContent { RoxiTheme { Scanner(finder, ::finish, ::pasteLink) } }
         try {
             val future = ProcessCameraProvider.getInstance(this)
             future.addListener({
@@ -111,6 +121,18 @@ class ScanQrActivity : ComponentActivity() {
         }
     }
 
+    private fun pasteLink() {
+        if (session == null || isFinishing || isDestroyed) return
+        // Read only on explicit action while this Activity still has focus.
+        val text = runCatching {
+            getSystemService(ClipboardManager::class.java).serverLink()
+        }.getOrNull()
+        session = null
+        if (text.isNullOrBlank()) app.error("未读到服务器链接，请复制后再粘贴")
+        else app.imports.submit { Profiles.link(text) }
+        finish()
+    }
+
     private fun cameraFailed() {
         if (isFinishing || isDestroyed) return
         app.error("相机不可用，请重试或改用粘贴链接")
@@ -135,22 +157,45 @@ class ScanQrActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Scanner(finder: PreviewView, cancel: () -> Unit) {
-    Surface(Modifier.fillMaxSize(), color = palette.background, contentColor = palette.onSurface) {
-        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-                Title("扫描服务器二维码")
-                TextButton(onClick = cancel) { Text("取消") }
+private fun Scanner(finder: PreviewView, cancel: () -> Unit, paste: () -> Unit) {
+    Surface(Modifier.fillMaxSize(), color = palette.background, contentColor = Color.White) {
+        BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+            .background(Color.Black), contentAlignment = Alignment.Center) {
+            AndroidView(factory = { finder }, modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+                Color(0xc523132e), Color(0x2423132e), Color(0x2423132e), Color(0xea23132e)
+            ))))
+            val frameSize = minOf(maxWidth * .68f, maxHeight * .47f, 380.dp)
+            val available = maxHeight
+            Column(Modifier.widthIn(max = 620.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .heightIn(min = available).padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Tool(Mark.Back, "返回", tint = Color.White, onClick = cancel)
+                    Text("扫码导入", fontWeight = FontWeight.Bold, fontSize = 25.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                Canvas(Modifier.size(frameSize)) {
+                    val corner = Path().apply {
+                        moveTo(size.width * .13f, 0f)
+                        lineTo(9.dp.toPx(), 0f)
+                        quadraticTo(0f, 0f, 0f, 9.dp.toPx())
+                        lineTo(0f, size.height * .13f)
+                    }
+                    repeat(4) { index ->
+                        rotate(index * 90f, Offset(size.width / 2, size.height / 2)) {
+                            drawPath(corner, Color(0xffdfb4ff), style = Stroke(7.dp.toPx(), cap = StrokeCap.Round))
+                        }
+                    }
+                }
+                Text("将服务器二维码放入框内", Modifier.padding(top = 38.dp),
+                    fontWeight = FontWeight.SemiBold, fontSize = 19.sp, textAlign = TextAlign.Center)
+                Text("仅在本机识别，确认后才会保存", Modifier.padding(vertical = 8.dp),
+                    fontSize = 14.sp, textAlign = TextAlign.Center)
+                Spacer(Modifier.weight(1f))
+                ActionButton("改用粘贴链接", paste, mark = Mark.Clipboard, secondary = true)
+                Spacer(Modifier.height(24.dp))
             }
-            Box(Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                AndroidView(factory = { finder }, modifier = Modifier.aspectRatio(1f).clip(panelShape)
-                    .background(Color.Black))
-            }
-            Text("请将 Hysteria 2 二维码完整放入框内", Modifier.padding(top = 16.dp),
-                textAlign = TextAlign.Center)
-            Text("仅在本机识别，确认后才会保存", Modifier.padding(top = 8.dp, bottom = 32.dp),
-                color = palette.onSurfaceVariant, textAlign = TextAlign.Center)
         }
     }
 }
