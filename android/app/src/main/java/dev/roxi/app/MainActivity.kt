@@ -1,7 +1,10 @@
 package dev.roxi.app
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.ContentResolver
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
@@ -41,9 +44,22 @@ class ImportState:ViewModel(){var draft:Node?=null}
 
 class MainActivity:ComponentActivity(){
     private val app get()=application as Roxi
+    private var openingScanner=false
     private val importer by viewModels<ImportState>()
     private val consent=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){
         if(it.resultCode==RESULT_OK)app.permitted()
+    }
+    private val camera=registerForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        if(isFinishing||isDestroyed)return@registerForActivityResult
+        if(!granted){
+            openingScanner=false
+            app.error("扫码需要相机权限，可在系统设置中开启或改用粘贴链接")
+        }else try{
+            startActivity(Intent(this,ScanQrActivity::class.java))
+        }catch(_:Exception){
+            openingScanner=false
+            app.error("无法打开扫码页面，请改用粘贴链接")
+        }
     }
     private val yaml=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){
@@ -73,6 +89,15 @@ class MainActivity:ComponentActivity(){
     private fun send(cmd:Cmd) {
         try {
             when(cmd){
+                Cmd.ScanQr->if(!openingScanner && !isFinishing && !isDestroyed){
+                    if(!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){
+                        app.error("设备没有可用相机，请改用粘贴链接")
+                    }else{
+                        app.imports.cancel()
+                        camera.launch(Manifest.permission.CAMERA)
+                        openingScanner=true
+                    }
+                }
                 Cmd.ImportYaml->{app.imports.cancel();yaml.launch(arrayOf("*/*"))}
                 Cmd.ImportLink->{
                     val clip=getSystemService(ClipboardManager::class.java).primaryClip
@@ -90,7 +115,7 @@ class MainActivity:ComponentActivity(){
         enableEdgeToEdge()
         setContent {RoxiApp(app.state.collectAsStateWithLifecycle().value,::send)}
     }
-    override fun onResume(){super.onResume();app.resume()}
+    override fun onResume(){super.onResume();openingScanner=false;app.resume()}
     override fun onPause(){app.visible=false;super.onPause()}
     override fun onDestroy(){
         if(isFinishing)app.imports.cancel()

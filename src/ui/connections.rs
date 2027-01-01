@@ -140,7 +140,7 @@ fn destination(c: &Connection) -> (&str, &str) {
     }
 }
 
-fn endpoint(host: &str, port: u16) -> String {
+pub(super) fn endpoint(host: &str, port: u16) -> String {
     if port == 0 || host.is_empty() {
         host.to_owned()
     } else if host.contains(':') && !host.starts_with('[') {

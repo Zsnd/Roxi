@@ -87,6 +87,8 @@ pub const DEFAULT_PROXY_PORT: u16 = 5678;
 #[serde(default)]
 pub struct Settings {
     pub server: Option<Server>,
+    pub backups: Vec<Server>,
+    pub auto_switch: bool,
     pub policy: Policy,
     pub adaptive: bool,
     pub capture: Capture,
@@ -100,6 +102,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             server: None,
+            backups: Vec::new(),
+            auto_switch: false,
             policy: Policy::Rule,
             adaptive: true,
             capture: Capture::System,
@@ -689,6 +693,25 @@ pub fn ordered_rules(rules: &[Rule]) -> Vec<Rule> {
 }
 
 impl Settings {
+    pub const MAX_SERVERS: usize = 32;
+
+    pub fn select_backup(&mut self, index: usize) -> Result<()> {
+        let current = self.server.as_mut().context("请先保存服务器")?;
+        let backup = self.backups.get_mut(index).context("备用服务器已变更")?;
+        std::mem::swap(current, backup);
+        Ok(())
+    }
+
+    pub fn selects_backup_from(&self, previous: &Self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|v| previous.backups.contains(v))
+            && previous
+                .server
+                .as_ref()
+                .is_some_and(|v| self.backups.contains(v))
+    }
+
     // Older versions accepted rules shadowed by the built-in protection.
     // Preserve them for editing, but don't let an inert rule block startup.
     pub(crate) fn normalize_saved(mut self) -> Result<Self> {
@@ -720,8 +743,29 @@ impl Settings {
     }
     pub fn normalized(&self) -> Result<Self> {
         ensure!(self.proxy_port != 0, "本地代理端口应为 1–65535");
+        ensure!(
+            self.server.is_some() || self.backups.is_empty(),
+            "请先选择当前服务器"
+        );
+        ensure!(
+            self.backups.len() < Self::MAX_SERVERS,
+            "最多保存 32 台服务器"
+        );
         let mut normalized = self.clone();
         normalized.server = self.server.as_ref().map(Server::normalized).transpose()?;
+        normalized.auto_switch &= !normalized.backups.is_empty();
+        for node in &mut normalized.backups {
+            *node = node.normalized()?;
+        }
+        if !normalized.backups.is_empty() {
+            let mut nodes = Vec::new();
+            for node in normalized.server.iter().chain(&normalized.backups) {
+                let mut key = node.clone();
+                key.name.clear();
+                ensure!(!nodes.contains(&key), "已有相同的服务器配置");
+                nodes.push(key);
+            }
+        }
         let mut seen = HashSet::new();
         for r in &mut normalized.rules {
             *r = r.normalized()?;

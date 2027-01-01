@@ -229,6 +229,18 @@ impl UiState {
                         .w_fill();
                     });
                     if ui
+                        .button(if settings.backups.is_empty() {
+                            "服务器列表"
+                        } else {
+                            "切换服务器"
+                        })
+                        .small()
+                        .outline()
+                        .clicked()
+                    {
+                        self.navigate(Page::Server);
+                    }
+                    if ui
                         .button("编辑服务器")
                         .ghost()
                         .icon(Icon::Edit)
@@ -236,6 +248,7 @@ impl UiState {
                         .clicked()
                     {
                         self.navigate(Page::Server);
+                        self.edit_server(Some(server));
                     }
                 });
         }

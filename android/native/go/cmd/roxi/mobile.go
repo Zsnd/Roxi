@@ -48,6 +48,9 @@ var service struct {
 	pools     [2]*fakeip.Pool
 	home      string
 	dns       *mobileDNS
+	token     string
+	backupID  int64
+	backup    *backupDial
 }
 var hooks struct {
 	sync.RWMutex
@@ -292,6 +295,7 @@ func start(payload, home string, fd int, app callbacks) (code int) {
 	installed = true
 	service.listener = ln
 	service.server = route.MobileController(raw.Secret)
+	service.token = raw.Secret
 	hooks.Lock()
 	hooks.selfTest = fd < 0
 	hooks.app = app
@@ -342,6 +346,7 @@ func resetNetwork() {
 	if service.server == nil {
 		return
 	}
+	stopBackupLocked()
 	tunnel.RevokeMobileRoutes()
 	closeFlows()
 }
@@ -372,6 +377,8 @@ func stopLocked() {
 	if service.listener == nil {
 		return
 	}
+	stopBackupLocked()
+	service.token = ""
 	if service.server != nil {
 		_ = service.server.Close()
 	}

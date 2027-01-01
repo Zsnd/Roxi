@@ -184,6 +184,7 @@ func updateDNS(payload string) (ok bool) {
 	if !next.Invalid() || !next.DirectResolver.Invalid() || !next.ProxyResolver.Invalid() {
 		return false
 	}
+	stopBackupLocked()
 	tunnel.RevokeMobileRoutes()
 	engine.current.Store(&[3]resolver.Resolver{next, next.DirectResolver, next.ProxyResolver})
 	return true

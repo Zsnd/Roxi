@@ -39,7 +39,21 @@ impl Request {
                 !connect || current.server == base.server || current.server == next.server,
                 CONFLICT
             );
-            merge(&base.server, &current.server, &mut next.server)?;
+            // Keep the entire server selection atomic. A delayed edit must
+            // never put an old active node back after a background handoff.
+            let same_nodes = |a: &Settings, b: &Settings| {
+                a.server == b.server && a.backups == b.backups && a.auto_switch == b.auto_switch
+            };
+            if same_nodes(&base, next) {
+                next.server.clone_from(&current.server);
+                next.backups.clone_from(&current.backups);
+                next.auto_switch = current.auto_switch;
+            } else {
+                ensure!(
+                    same_nodes(&base, current) || same_nodes(current, next),
+                    CONFLICT
+                );
+            }
             merge(&base.policy, &current.policy, &mut next.policy)?;
             merge(&base.capture, &current.capture, &mut next.capture)?;
             merge(&base.proxy_port, &current.proxy_port, &mut next.proxy_port)?;

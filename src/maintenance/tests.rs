@@ -26,6 +26,12 @@ fn fixture() -> Settings {
         adaptive: false,
         autostart: true,
         was_running: true,
+        backups: vec![Server {
+            host: "spare.example.org".into(),
+            password: "SparePassword".into(),
+            ..Default::default()
+        }],
+        auto_switch: true,
     }
 }
 
@@ -118,6 +124,8 @@ fn backup_protects_credentials_and_preserves_local_startup_and_stats() -> Result
     let data = encrypt(&saved)?;
     for secret in [
         "sensitive.example.org",
+        "spare.example.org",
+        "SparePassword",
         "SecretPassword",
         "SecretObfs",
         "PrivateUser",
@@ -133,9 +141,12 @@ fn backup_protects_credentials_and_preserves_local_startup_and_stats() -> Result
     assert!(load(&path, &saved)? == saved);
     let mut legacy: serde_json::Value = serde_json::from_slice(&platform::unprotect(&data)?)?;
     legacy.as_object_mut().unwrap().remove("proxy_port");
+    legacy.as_object_mut().unwrap().remove("backups");
+    legacy.as_object_mut().unwrap().remove("auto_switch");
     fs::write(&path, platform::protect(&serde_json::to_vec(&legacy)?)?)?;
     assert_eq!(load(&path, &saved)?.proxy_port, saved.proxy_port);
     assert_eq!(load(&path, &current)?.proxy_port, 5678);
+    assert!(!load(&path, &saved)?.auto_switch && load(&path, &saved)?.backups.is_empty());
     assert_eq!(fs::read(&stats)?, counts);
     Ok(())
 }

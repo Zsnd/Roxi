@@ -24,6 +24,8 @@ object Native {
     external fun adaptiveStep(input:ByteArray):ByteArray?
     external fun updateRules(payload:String):Boolean
     external fun updateDNS(payload:String):Boolean
+    external fun probeBackup(payload:String):Boolean
+    external fun cancelBackup(id:Long)
     external fun validateRules(rulesDir:String):Boolean
     fun protectSocket(fd:Int):Boolean = runCatching { service?.protect(fd)==true }.getOrDefault(false)
     fun packageFor(protocol:Int,src:String,sport:Int,dst:String,dport:Int):String =

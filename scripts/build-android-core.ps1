@@ -93,7 +93,7 @@ try {
             throw 'Expected 16 KiB-aligned AArch64 library'
         }
         foreach ($method in @('start', 'stop', 'pauseForReload', 'resetNetwork', 'validateRules', 'updateRules', 'updateDNS', 'suspendAdaptive',
-                              'pollStats', 'drainClosed', 'adaptiveStep')) {
+                              'pollStats', 'drainClosed', 'adaptiveStep', 'probeBackup', 'cancelBackup')) {
             if (!($elf -match "Java_dev_roxi_app_Native_$method$")) { throw "Missing JNI function $method" }
         }
         $dest = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'android/app/src/main/jniLibs/arm64-v8a')).FullName

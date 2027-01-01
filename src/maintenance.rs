@@ -78,6 +78,10 @@ struct Backup {
     format: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     server: Option<Server>,
+    #[serde(default)]
+    backups: Vec<Server>,
+    #[serde(default)]
+    auto_switch: bool,
     policy: Policy,
     capture: Capture,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +98,8 @@ fn encrypt(settings: &Settings) -> Result<Vec<u8>> {
     let config = Backup {
         format: FORMAT.into(),
         server: s.server,
+        backups: s.backups,
+        auto_switch: s.auto_switch,
         policy: s.policy,
         capture: s.capture,
         proxy_port: Some(s.proxy_port),
@@ -129,6 +135,8 @@ fn load(path: &Path, current: &Settings) -> Result<Settings> {
     ensure!(backup.format == FORMAT, "不支持此备份版本");
     Settings {
         server: backup.server,
+        backups: backup.backups,
+        auto_switch: backup.auto_switch,
         policy: backup.policy,
         capture: backup.capture,
         proxy_port: backup.proxy_port.unwrap_or(current.proxy_port),

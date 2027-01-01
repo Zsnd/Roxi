@@ -206,6 +206,17 @@ impl App for Desktop {
                     self.state = *s;
                 }
                 Event::Interrupted(cause) => interruption = Some(cause),
+                Event::ServerChanged { automatic } => {
+                    self.view.server_changed();
+                    if !self.quitting
+                        && !self
+                            .tray
+                            .as_ref()
+                            .is_some_and(|tray| tray.server_changed(automatic))
+                    {
+                        show = true;
+                    }
+                }
                 Event::Show => {
                     self.quitting = false;
                     show = true;

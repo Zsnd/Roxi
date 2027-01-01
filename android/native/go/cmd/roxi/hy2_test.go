@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/metacubex/mihomo/component/ca"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 	"github.com/metacubex/quic-go"
@@ -86,7 +87,7 @@ func TestCustomCertificateAndExit(t *testing.T) {
 	fixture := httptest.NewTLSServer(nil)
 	cert := fixture.TLS.Certificates[0]
 	fixture.Close()
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})
+	localCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})
 	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -129,13 +130,13 @@ func TestCustomCertificateAndExit(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
-	const secret = "local-integration-test"
+	secret := "local-integration-test"
 	payload := map[string]any{
 		"external-controller": addr, "secret": secret, "mode": "rule",
 		"ipv6": true, "roxi-direct-ipv4-only": true,
 		"proxies": []map[string]any{{"name": "HY2", "type": "hysteria2", "server": "127.0.0.1", "port": socket.LocalAddr().(*net.UDPAddr).Port, "password": password, "udp": true}},
 		"rules":   []string{"MATCH,HY2"},
-		"tls":     map[string]any{"custom-certifactes": []string{string(ca)}},
+		"tls":     map[string]any{"custom-certifactes": []string{string(localCA)}},
 	}
 	client := http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second}
 	call := func(method, path string, want int) map[string]any {
@@ -196,6 +197,85 @@ func TestCustomCertificateAndExit(t *testing.T) {
 		return exit.port.Load()
 	}
 	original := throughProxy()
+	service.Lock()
+	id := service.backupID
+	service.Unlock()
+	backup := backupRequest{Token: secret, Name: "HY2", Type: "hysteria2", UDP: true, Password: password,
+		Server: "127.0.0.1", Port: socket.LocalAddr().(*net.UDPAddr).Port, CA: string(localCA)}
+	newRequest := func(r backupRequest) string {
+		t.Helper()
+		id++
+		r.ID = id
+		buf, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(buf)
+	}
+	checkBackup := func(r backupRequest, want bool) {
+		t.Helper()
+		before := authenticated.Load()
+		if probeBackup(newRequest(r)) != want {
+			t.Fatalf("unexpected backup authentication, want %t", want)
+		}
+		if got := authenticated.Load() - before; want && got != 1 || !want && got != 0 {
+			t.Fatalf("backup authenticated %d new sessions, want success=%t", got, want)
+		}
+	}
+	untrusted := backup
+	untrusted.CA = ""
+	checkBackup(untrusted, false) // Must not inherit the active node's CA.
+	checkBackup(backup, true)
+	checkBackup(untrusted, false) // Must not retain the previous candidate's CA.
+	wrong := backup
+	wrong.Password = "incorrect"
+	checkBackup(wrong, false)
+	pinned := untrusted
+	pinned.Fingerprint = ca.CalculateFingerprint(cert.Certificate[0])
+	checkBackup(pinned, true)
+	pinned.Fingerprint = ca.CalculateFingerprint([]byte("different certificate"))
+	checkBackup(pinned, false)
+	cancelled := newRequest(backup)
+	cancelBackup(id)
+	if probeBackup(cancelled) {
+		t.Fatal("accepted a probe cancelled before dispatch")
+	}
+	blocked := func(cancel func()) {
+		t.Helper()
+		blackhole, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer blackhole.Close()
+		candidate := backup
+		candidate.Port = blackhole.LocalAddr().(*net.UDPAddr).Port
+		request := newRequest(candidate)
+		done := make(chan bool, 1)
+		go func() { done <- probeBackup(request) }()
+		_ = blackhole.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, _, err := blackhole.ReadFrom(make([]byte, 2048)); err != nil {
+			t.Fatal("backup handshake never started")
+		}
+		cancelBackup(id - 1)
+		select {
+		case <-done:
+			t.Fatal("old cancellation interrupted a newer backup")
+		case <-time.After(20 * time.Millisecond):
+		}
+		cancel()
+		select {
+		case success := <-done:
+			if success {
+				t.Fatal("cancelled backup reported success")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("backup authentication was not interrupted")
+		}
+	}
+	blocked(func() { cancelBackup(id) })
+	if throughProxy() != original {
+		t.Fatal("testing backup nodes replaced the active session")
+	}
 	state := call("GET", "", 200)
 	if !state["extra"].(map[string]any)[target].(map[string]any)["alive"].(bool) {
 		t.Fatal("exit rejected 204")
@@ -239,8 +319,13 @@ func TestCustomCertificateAndExit(t *testing.T) {
 	}
 	resetNetwork()
 	call("POST", "/handshake", 204)
-	stop()
+	blocked(pauseForReload)
+	secret = "next-local-integration-test"
+	payload["secret"] = secret
 	delete(payload, "tls")
 	launch()
+	checkBackup(backup, false) // Token belongs to the retired session.
+	backup.Token = secret
+	checkBackup(backup, true)
 	call("POST", "/handshake", 503)
 }

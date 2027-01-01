@@ -18,7 +18,7 @@ use tray_icon::{
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::Shell::{
-        NIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW,
+        NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW,
         Shell_NotifyIconW,
     },
 };
@@ -27,7 +27,7 @@ fn send_warning(
     window: HWND,
     cause: Interruption,
     recovery: bool,
-    mut send: impl FnMut(&NOTIFYICONDATAW) -> bool,
+    send: impl FnMut(&NOTIFYICONDATAW) -> bool,
 ) -> bool {
     // Only fixed, local text is safe on the Windows lock screen.
     let reason = match cause {
@@ -41,25 +41,33 @@ fn send_warning(
     } else {
         "请从托盘打开 Roxi，检查后重新启动代理。"
     };
+    send_notice(
+        window,
+        "Roxi 已停止接管",
+        &format!("{reason}{action}"),
+        NIIF_WARNING,
+        send,
+    )
+}
+
+fn send_notice(
+    window: HWND,
+    title: &str,
+    body: &str,
+    kind: u32,
+    mut send: impl FnMut(&NOTIFYICONDATAW) -> bool,
+) -> bool {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
         uFlags: NIF_INFO,
-        dwInfoFlags: NIIF_WARNING | NIIF_RESPECT_QUIET_TIME,
+        dwInfoFlags: kind | NIIF_RESPECT_QUIET_TIME,
         ..Default::default()
     };
-    for (dst, c) in data
-        .szInfoTitle
-        .iter_mut()
-        .zip("Roxi 已停止接管".encode_utf16())
-    {
+    for (dst, c) in data.szInfoTitle.iter_mut().zip(title.encode_utf16()) {
         *dst = c;
     }
-    for (dst, c) in data
-        .szInfo
-        .iter_mut()
-        .zip(reason.encode_utf16().chain(action.encode_utf16()))
-    {
+    for (dst, c) in data.szInfo.iter_mut().zip(body.encode_utf16()) {
         *dst = c;
     }
     // tray-icon 0.21 assigns a private Win32 counter (2 for our single
@@ -169,6 +177,24 @@ impl Tray {
             // are zero-terminated and live throughout the synchronous call.
             unsafe { Shell_NotifyIconW(NIM_MODIFY, data) != 0 }
         })
+    }
+
+    pub fn server_changed(&self, automatic: bool) -> bool {
+        let body = if automatic {
+            "当前服务器不可用，已自动切换到备用服务器。"
+        } else {
+            "已手动切换服务器。"
+        };
+        send_notice(
+            self.icon.window_handle(),
+            "Roxi 服务器已切换",
+            body,
+            NIIF_INFO,
+            |data| {
+                // SAFETY: the tray and the fixed UTF-16 buffers live through this call.
+                unsafe { Shell_NotifyIconW(NIM_MODIFY, data) != 0 }
+            },
+        )
     }
 
     pub fn new(waker: Waker, sender: Sender<Command>) -> Result<Self> {

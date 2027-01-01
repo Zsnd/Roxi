@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn legacy_profiles_and_backup_validation() -> Result<()> {
+    let old = parse_link("hy2://test@one.example.org")?;
+    let legacy: Settings = serde_json::from_value(serde_json::json!({"server":old}))?;
+    let mut settings = legacy.normalize_saved()?;
+    assert!(!settings.auto_switch && settings.backups.is_empty());
+    assert!(settings.server.as_ref() == Some(&old));
+    assert!(settings.select_backup(0).is_err());
+    settings.backups.push(Server {
+        name: "renamed".into(),
+        ..old
+    });
+    assert!(settings.normalized().is_err());
+    settings.backups = (1..Settings::MAX_SERVERS)
+        .map(|n| parse_link(&format!("hy2://test@host{n}.example.org")).unwrap())
+        .collect();
+    settings.validate()?;
+    settings
+        .backups
+        .push(parse_link("hy2://test@extra.example.org")?);
+    assert!(settings.validate().is_err());
+    settings.backups.pop();
+    settings.server = None;
+    assert!(settings.validate().is_err());
+    Ok(())
+}
+
+#[test]
 fn proxy_port_defaults_for_legacy_settings_and_round_trips() {
     let old: Settings = serde_json::from_str(r#"{"policy":"Rule","was_running":true}"#).unwrap();
     assert_eq!(old.proxy_port, 5678);
