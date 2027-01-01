@@ -7,10 +7,10 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>v1.2.0</strong> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.2.0/Roxi-1.2.0-windows-x64-setup.exe">Windows 安装版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.2.0/Roxi-1.2.0-windows-x64.zip">Windows 便携版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.2.0/Roxi-1.2.0-android-arm64.apk">Android APK</a> ·
+  <strong>v1.3.0</strong> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.3.0/Roxi-1.3.0-windows-x64-setup.exe">Windows 安装版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.3.0/Roxi-1.3.0-windows-x64.zip">Windows 便携版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.3.0/Roxi-1.3.0-android-arm64.apk">Android APK</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/latest">最新版本与校验文件</a>
 </p>
 
@@ -49,7 +49,7 @@
 
 ## 哪些连接会走代理？
 
-**接管**决定哪些连接进入 Roxi。Windows 系统代理只覆盖遵循该设置的应用。需要接管其他程序或 UDP 时可选实验性的 TUN。「全部直连」仍会接管流量，点「停止」才会解除接管。
+**接管**决定哪些连接进入 Roxi。Windows 系统代理只覆盖遵循该设置的应用。需要接管其他程序或 UDP 时可选实验性的 TUN。「全部直连」仍会接管流量，关闭代理开关才会解除接管。
 
 **按规则**依次检查本机与内网保护、手动规则、远程规则。远程规则先匹配 Google 域名并走代理，再判断国内域名直连，使 Google Play 获取下载地址和下载应用时使用同一出口。都未命中时默认走 HY2，只有符合条件的 TCP 连接才会自动评估直连。Roxi 分别比较网页等待时间和下载速度，后续新连接可以换路，正在进行的下载保持原出口。
 

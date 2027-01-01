@@ -83,6 +83,8 @@ cargo test --workspace --release --locked -- --include-ignored --skip live_tests
 pwsh -NoProfile -File scripts/test-core-source.ps1
 ```
 
+桌面状态栏编译时直接嵌入 [Android 原画](../../android/app/src/main/res/drawable-nodpi/roxi_scenes.png)，无需 Android 工具链。运行 `cargo test --locked -p roxi ui::tests::render_desktop_views` 可用示例数据离屏验证页面。可将环境变量 `ROXI_DESIGN_DIR` 设为独立输出目录，保存 200% 缩放的 PNG。
+
 本地集成测试覆盖临时 HY2 服务、TLS 证书、TCP 和 UDP 回环、规则解析、同步与回退、桌面窗口和持久化。安装和更新调用 `--self-test`，使用临时目录检查内核并离屏绘制首页。打包脚本另用 `--self-test --test-tray` 验证真实窗口的收起、最小化和唤回。真实 UAC、系统代理写入、网卡接管及多 VPN 共存需在隔离的 Windows 环境中验证。
 
 - 官方规则下载联调需要网络，运行 `cargo test -p roxi --release --locked real_update_validates -- --ignored --test-threads=1`。
@@ -93,8 +95,8 @@ pwsh -NoProfile -File scripts/test-core-source.ps1
 
 ```powershell
 cargo test -p roxi --release --locked fifty_clean_restarts -- --ignored --nocapture
-pwsh -NoProfile -File scripts/test-installer.ps1 -Setup .\dist\Roxi-1.2.0-windows-x64-setup.exe
-pwsh -NoProfile -File scripts/test-stability.ps1 -Exe .\dist\Roxi-1.2.0-windows-x64\Roxi.exe -Seconds 28800
+pwsh -NoProfile -File scripts/test-installer.ps1 -Setup .\dist\Roxi-1.3.0-windows-x64-setup.exe
+pwsh -NoProfile -File scripts/test-stability.ps1 -Exe .\dist\Roxi-1.3.0-windows-x64\Roxi.exe -Seconds 28800
 ```
 
 启停测试逐次确认核心进程和两个 TCP 监听端口已释放。耐久测试使用临时配置，仅启用本机监听和桌面统计采样，默认每分钟在 `.tools/soak-*/` 写入 `samples.csv` 和 `status.json`。检查报告中的程序及核心哈希、总时长、内存趋势、句柄、退出码、代理状态和端口回收。此测试不会接管系统网络。干净系统安装、升级回退和运行中卸载保护应在隔离的 Windows 系统复核。

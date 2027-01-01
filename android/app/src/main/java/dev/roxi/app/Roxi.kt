@@ -183,8 +183,11 @@ class Roxi:Application(){
     }
 
     internal val imports=ImportWorker(io,{ result->
-        result.onSuccess{node->state.update{it.copy(draft=ImportedNode(node))}}
-            .onFailure{error((it as? UserError)?.message?:"无法导入，请检查配置")}
+        result.onSuccess{node->state.update{it.copy(draft=ImportedNode(node),readingCa=false)}}
+            .onFailure{cause->
+                val message=(cause as? UserError)?.message?:"无法导入，请检查配置"
+                state.update{it.copy(readingCa=false,message=if(it.readingCa)"$message，证书未更改" else message)}
+            }
     })
 
     private fun apps()=io.execute{

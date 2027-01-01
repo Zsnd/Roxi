@@ -1,5 +1,5 @@
 fn rule_window() -> Window {
-    let mut w = Window::new(themes().0, 530., 700.);
+    let mut w = Window::new(themes().0, 768., 720.);
     w.host.view.navigate(Page::Exceptions);
     w.host.snapshot.settings.rules = vec![
         Rule {
@@ -97,9 +97,9 @@ fn rule_ui_path_search_and_edit_keep_the_full_target() {
 #[test]
 fn rule_ui_sorted_delete_removes_only_the_confirmed_original() {
     let mut w = rule_window();
-    w.click("删除");
+    w.click("编辑");
+    w.click("删除规则");
     assert!(w.host.actions.is_empty());
-    // Confirm in the modal instead of the underlying row.
     w.click("删除");
     let Some(Action::Save(saved)) = w.host.actions.pop() else {
         panic!("no deletion")
@@ -108,7 +108,22 @@ fn rule_ui_sorted_delete_removes_only_the_confirmed_original() {
 }
 
 #[test]
-fn rule_ui_keeps_draft_across_failed_save_and_navigation_until_cancelled() {
+fn rule_ui_busy_confirmation_keeps_editor_and_explains_retry() {
+    let mut w = rule_window();
+    w.click("编辑");
+    w.click("删除规则");
+    w.host.snapshot.busy = true;
+    w.click("删除");
+    assert!(w.host.actions.is_empty());
+    assert_eq!(rule_target(&w).as_deref(), Some("first.test"));
+    assert_eq!(
+        w.host.view.notice.as_deref(),
+        Some("请等当前操作完成后再删除。")
+    );
+}
+
+#[test]
+fn rule_ui_keeps_draft_across_failed_save_until_cancelled() {
     let mut w = rule_window();
     w.click("添加规则");
     w.click("匹配目标");
@@ -120,11 +135,10 @@ fn rule_ui_keeps_draft_across_failed_save_and_navigation_until_cancelled() {
     w.host.snapshot.message = "保存失败".into();
     w.draw();
     assert_eq!(rule_target(&w).as_deref(), Some("*.Draft.example.org"));
-    w.click("服务器");
-    w.click("手动规则");
-    assert_eq!(rule_target(&w).as_deref(), Some("*.Draft.example.org"));
+    assert!(w.host.view.page == Page::RuleEditor);
     w.click("取消");
     assert!(w.host.view.draft.is_none());
+    assert!(w.host.view.page == Page::Exceptions);
 }
 
 #[test]
@@ -203,4 +217,53 @@ fn rule_ui_new_edits_during_save_are_preserved_and_retargeted() {
     };
     assert_eq!(revised.rules.len(), 7);
     assert!(!revised.rules[6].enabled);
+}
+
+#[test]
+fn rule_ui_search_is_kept_when_leaving_the_editor() {
+    let mut w = rule_window();
+    w.click("搜索规则");
+    w.ctx.input.text = "first".into();
+    w.draw();
+    w.click("编辑");
+    w.click("取消");
+    assert!(w.host.view.page == Page::Exceptions);
+    assert_eq!(w.host.view.query, "first");
+}
+
+#[test]
+fn rule_ui_cannot_delete_a_replaced_target() {
+    let mut w = rule_window();
+    w.click("编辑");
+    w.click("删除规则");
+    w.host.snapshot.settings.rules[4].value = "replacement.test".into();
+    w.click("删除");
+    assert!(w.host.actions.is_empty());
+    assert!(w.host.view.notice.is_some());
+    assert!(w.host.view.page == Page::RuleEditor);
+}
+
+#[test]
+fn rule_rehearsal_uses_only_the_current_query_and_first_matching_rule() {
+    let mut w = Window::new(themes().0, 768., 512.);
+    w.host.snapshot.connected = true;
+    w.host.view.navigate(Page::Rehearsal);
+    w.host.view.query = " Test.example.org ".into();
+    w.draw();
+    w.click("预演");
+    assert!(
+        matches!(w.host.actions.as_slice(), [Action::PreviewRoute(host)] if host == "test.example.org")
+    );
+    w.host.snapshot.route_preview = Some((
+        "test.example.org".into(),
+        "代理 · 优先命中第一项\nDOMAIN,test.example.org,HY2  →  RULE-SET,cn-domain,DIRECT".into(),
+    ));
+    w.draw();
+    w.draw();
+    let labels = ui_texts(&w);
+    assert!(labels.iter().any(|text| text == "自定义规则"));
+    assert!(labels.iter().any(|text| text == "精确域名"));
+    w.host.view.query = "other.example.org".into();
+    w.draw();
+    assert!(!ui_texts(&w).iter().any(|text| text == "预计出口"));
 }

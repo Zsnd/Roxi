@@ -1,6 +1,6 @@
-# Roxi Android 1.2.0 构建说明
+# Roxi Android 1.3.0 构建说明
 
-当前目标为 Android 10 及以上的 ARM64 手机。应用 ID 为 `dev.roxi.app`，对外版本号由 [根目录 Cargo.toml](../Cargo.toml) 的应用版本提供，1.2.0 的 `versionCode` 为 `10200`。应用通过 Android 的 `VpnService` 接管流量。
+当前目标为 Android 10 及以上的 ARM64 手机。应用 ID 为 `dev.roxi.app`，对外版本号由 [根目录 Cargo.toml](../Cargo.toml) 的应用版本提供，1.3.0 的 `versionCode` 为 `10300`。应用通过 Android 的 `VpnService` 接管流量。
 
 [Gradle](app/build.gradle) 生成不可调试的未签名 release 包。正式 APK 在 Gradle 外使用专用发布密钥签名，构建脚本核对唯一签名者的 [SHA-256 证书指纹](release-cert.sha256)。开发密钥仅供 debug 构建使用。
 
@@ -34,12 +34,12 @@ pwsh -NoProfile -File .\scripts\package-android.ps1 -Unsigned
 1. 校验八份内置 MRS 规则。优先使用 Android 资源或已有的 `runtime` 快照，缺少时从固定提交下载并比对 SHA-256。生成 `assets/rules` 和 `assets/licenses`，不改动 Windows 客户端和代理设置。
 2. 调用 [build-android-core.ps1](../scripts/build-android-core.ps1) 运行 Go 分流、采样和 Android 接口测试，编译 `android/app/src/main/jniLibs/arm64-v8a/libroxi.so`。Gradle 排除旧版的 `libroxi_adaptive.so`，签名后再次检查。
 3. 运行 `:app:testDebugUnitTest` 和 `:app:assembleRelease`。Gradle 的原始输出位于 `android/app/build/outputs/apk/release/app-release-unsigned.apk`。
-4. 正式构建先核对 ZIP 对齐，再用 apksigner 签名。使用 SDK 的 apksigner、aapt2、zipalign 及 NDK 的 llvm-readelf 验证签名、包名、版本、不可调试标志、ZIP 对齐、资源内容和 APK 内各库的 ARM64 架构及 16 KiB 页兼容性。验证通过后复制至 `dist/Roxi-1.2.0-android-arm64.apk`，同时生成 `dist/Roxi-1.2.0-android-arm64.apk.sha256`。
+4. 正式构建先核对 ZIP 对齐，再用 apksigner 签名。使用 SDK 的 apksigner、aapt2、zipalign 及 NDK 的 llvm-readelf 验证签名、包名、版本、不可调试标志、ZIP 对齐、资源内容和 APK 内各库的 ARM64 架构及 16 KiB 页兼容性。验证通过后复制至 `dist/Roxi-1.3.0-android-arm64.apk`，同时生成 `dist/Roxi-1.3.0-android-arm64.apk.sha256`。
 
 脚本不会安装 APK 或操作手机。可以用以下命令复核交付文件。
 
 ```powershell
-$apk = '.\dist\Roxi-1.2.0-android-arm64.apk'
+$apk = '.\dist\Roxi-1.3.0-android-arm64.apk'
 $expected = (Get-Content -LiteralPath "$apk.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) {
     throw 'APK SHA-256 mismatch'

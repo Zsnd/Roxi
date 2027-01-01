@@ -8,6 +8,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -15,12 +16,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,7 +36,7 @@ import androidx.compose.ui.unit.sp
 internal fun ImportButtons(modifier: Modifier, send: (Cmd) -> Unit, enabled: Boolean = true) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((text, icon, action) in listOf(
-            Triple("扫码", Mark.Scan, Cmd.ScanQr), Triple("粘贴", Mark.Link, Cmd.ImportLink),
+            Triple("扫码", Mark.Scan, Cmd.ScanQr), Triple("粘贴", Mark.Clipboard, Cmd.ImportLink),
             Triple("YAML", Mark.File, Cmd.ImportYaml)
         )) {
             FilledTonalButton(
@@ -48,7 +55,7 @@ internal fun ImportButtons(modifier: Modifier, send: (Cmd) -> Unit, enabled: Boo
 
 @Composable
 private fun NodeField(
-    label: String, input: String, modifier: Modifier = Modifier,
+    label: String, input: String, hint: String = "", reviewing: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Ascii, secret: Boolean = false, invalid: Boolean = false,
     enabled: Boolean, edit: (String) -> Unit
 ) {
@@ -63,26 +70,56 @@ private fun NodeField(
             onDispose { lifecycle?.removeObserver(observer) }
         }
     }
-    OutlinedTextField(
-        value = input, onValueChange = edit, enabled = enabled, modifier = modifier.fillMaxWidth(),
-        singleLine = true, isError = invalid, label = { Text(label, maxLines = 1) },
-        shape = fieldShape, visualTransformation = if (secret && !revealed) PasswordVisualTransformation()
+    val align = if (reviewing) TextAlign.Start else TextAlign.End
+    val valueInk = when {
+        invalid -> palette.error
+        !enabled -> palette.outline
+        reviewing || secret -> palette.onSurface
+        else -> palette.onSurfaceVariant
+    }
+    BasicTextField(
+        value = input, onValueChange = edit, enabled = enabled, singleLine = true,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+        textStyle = TextStyle(fontSize = 17.sp, color = valueInk, textAlign = align),
+        cursorBrush = SolidColor(palette.primary),
+        visualTransformation = if (secret && !revealed) PasswordVisualTransformation()
             else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(
             keyboardType = if (secret) KeyboardType.Password else keyboard,
             imeAction = ImeAction.Next, autoCorrectEnabled = false
         ),
-        trailingIcon = if (secret) ({
-            Tool(if (revealed) Mark.Hidden else Mark.Eye, if (revealed) "隐藏" else "显示",
-                enabled = enabled, tint = palette.onSurfaceVariant) { revealed = !revealed }
-        }) else null
+        decorationBox = { field ->
+            Row(Modifier.fillMaxWidth().heightIn(min = if (reviewing) 56.dp else 53.dp)
+                .padding(start = 18.dp, end = if (secret) 8.dp else 18.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(label, modifier = if (reviewing) Modifier.fillMaxWidth(.4f) else Modifier.widthIn(max = 146.dp),
+                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (invalid) palette.error else palette.onSurface)
+                Spacer(Modifier.width(6.dp))
+                Box(Modifier.weight(1f), contentAlignment = if (reviewing) Alignment.CenterStart else Alignment.CenterEnd) {
+                    if (input.isEmpty() && hint.isNotEmpty()) {
+                        Text(hint, Modifier.fillMaxWidth(), fontSize = 16.sp, textAlign = align,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.onSurfaceVariant)
+                    }
+                    field()
+                }
+                if (secret) {
+                    Tool(if (revealed) Mark.Eye else Mark.Hidden, if (revealed) "隐藏$label" else "显示$label",
+                        enabled, ink) { revealed = !revealed }
+                }
+            }
+        }
     )
 }
+
+internal val Mode.startWarning: String?
+    get() = if (this == Mode.DIRECT) "当前为「全部直连」，启动 VPN 后流量不经过代理服务器。" else null
 
 @Composable
 internal fun NodeEditor(
     state: UiState, node: Node, original: Node?, imported: Boolean, saving: Boolean, target: EditTarget,
-    change: (Node) -> Unit, send: (Cmd) -> Unit, save: (Boolean) -> Unit
+    change: (Node) -> Unit, send: (Cmd) -> Unit, certificate: Boolean, importedCa: String?,
+    openCertificate: (Boolean) -> Unit, save: (Boolean) -> Unit
 ) {
     val window = LocalActivity.current?.window
     DisposableEffect(window) {
@@ -92,10 +129,18 @@ internal fun NodeEditor(
         onDispose { if (owned) window?.clearFlags(flag) }
     }
     val focus = LocalFocusManager.current
-    var expanded by retain { mutableStateOf(false) }
+    var expanded by retain { mutableStateOf(original != null && !imported) }
     val validPort = (node.port.toIntOrNull() ?: 0) in 1..65535
-    val needsCa = node.ca == "请选择 CA 证书"
+    val needsCa = node.ca == SELECT_CA
     val editable = !saving && target != EditTarget.MISSING
+    if (certificate) {
+        CertificatePage(node, importedCa, editable, state.readingCa || state.draft != null,
+            { send(Cmd.ImportCa(node)) }) {
+            change(it)
+            openCertificate(false)
+        }
+        return
+    }
     val ready = editable && !needsCa && node.host.isNotBlank() && node.password.isNotBlank() &&
         validPort && !state.switching
     val promoted = target == EditTarget.PROMOTED
@@ -123,100 +168,148 @@ internal fun NodeEditor(
             },
             dismissButton = { TextButton(onClick = { confirmStart = null }) { Text("取消") } })
     }
-    Column(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp)
-        ) {
-            ImportButtons(Modifier, send, editable)
-            if (target == EditTarget.MISSING && !saving) {
-                Text("服务器列表已变化，请返回重新选择。", color = palette.error)
-            } else if (promoted) {
-                Text("正在编辑的服务器已切换为当前服务器。保存时将再次确认。", color = palette.primary, fontSize = 14.sp)
-            } else if (target == EditTarget.BACKUP && original != null) {
-                Text("正在编辑备用服务器，保存后不影响当前连接。", color = palette.onSurfaceVariant, fontSize = 14.sp)
-            } else if (!active && original == null) {
-                Text("新服务器将保存为备用，当前服务器保持不变。", color = palette.onSurfaceVariant, fontSize = 14.sp)
+    val newBackup = original == null && !active && !imported
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 24.dp)) {
+        if (imported) {
+            Row(Modifier.padding(start = 6.dp, top = 6.dp, bottom = 22.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ServerCheck()
+                Spacer(Modifier.width(12.dp))
+                Text("已读取配置，请核对服务器信息", color = palette.onSurfaceVariant,
+                    fontSize = 17.sp, fontWeight = FontWeight.Medium)
             }
-            if (needsCa) {
-                Row(Modifier.panel().clickable(enabled = editable) { send(Cmd.ImportCa(node)) }.padding(start = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("请选择 CA 证书", Modifier.weight(1f), color = palette.primary)
-                    Tool(Mark.File, "导入 CA 证书", editable) { send(Cmd.ImportCa(node)) }
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                NodeField("服务器地址", node.host, Modifier.weight(1f), KeyboardType.Uri, enabled = editable) {
-                    change(node.copy(host = it))
-                }
-                NodeField("端口", node.port, Modifier.width(100.dp), KeyboardType.Number,
-                    invalid = !validPort && node.port.isNotEmpty(), enabled = editable) { change(node.copy(port = it)) }
-            }
-            NodeField("密码", node.password, secret = true, enabled = editable) { change(node.copy(password = it)) }
-            NodeField("TLS 服务器名称 (SNI)", node.sni, keyboard = KeyboardType.Uri, enabled = editable) {
-                change(node.copy(sni = it))
-            }
-            NodeField("名称（选填）", node.name, keyboard = KeyboardType.Text, enabled = editable) {
+        }
+        if (newBackup) ImportButtons(Modifier.padding(bottom = 12.dp), send, editable)
+        when {
+            target == EditTarget.MISSING && !saving -> "服务器列表已变化，请返回重新选择。"
+            promoted -> "正在编辑的服务器已切换为当前服务器。保存时将再次确认。"
+            target == EditTarget.BACKUP && original != null -> "正在编辑备用服务器，保存后不影响当前连接。"
+            !active && original == null -> "新服务器将保存为备用，当前服务器保持不变。"
+            else -> null
+        }?.let { note ->
+            Text(note, Modifier.padding(start = 4.dp, bottom = 12.dp), fontSize = 14.sp,
+                color = when {
+                    target == EditTarget.MISSING -> palette.error
+                    promoted -> palette.primary
+                    else -> palette.onSurfaceVariant
+                })
+        }
+        Column(Modifier.panel()) {
+            NodeField("名称", node.name, "选填", imported, KeyboardType.Text, enabled = editable) {
                 change(node.copy(name = it))
             }
-            Column(Modifier.panel()) {
-                Row(Modifier.fillMaxWidth().clickable(enabled = editable) { expanded = !expanded }
-                    .padding(horizontal = 16.dp).heightIn(min = 54.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("高级设置", Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                    if (!expanded) {
-                        if (node.pin.isNotEmpty()) Hint("SHA-256")
-                        else if (node.ca.isNotEmpty() && !needsCa) Hint("CA")
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Glyph(if (expanded) Mark.Expand else Mark.Next, palette.onSurfaceVariant, 18.dp)
-                }
-                if (expanded) {
-                    Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        NodeField("证书 SHA-256 指纹", node.pin, enabled = editable) { change(node.copy(pin = it)) }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Hint(if (node.ca.isBlank() || needsCa) "CA 证书" else "已导入 CA 证书",
-                                Modifier.weight(1f).padding(start = 4.dp))
-                            TextButton(onClick = { send(Cmd.ImportCa(node)) }, enabled = editable) {
-                                Text(if (node.ca.isBlank() || needsCa) "导入" else "更换")
-                            }
-                            if (node.ca.isNotEmpty()) {
-                                Tool(Mark.Cross, "移除证书", editable) { change(node.copy(ca = "")) }
-                            }
-                        }
-                        NodeField("Salamander 混淆密码", node.obfs, secret = true, enabled = editable) {
-                            change(node.copy(obfs = it))
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NodeField("上传带宽", node.up, Modifier.weight(1f), enabled = editable) { change(node.copy(up = it)) }
-                            NodeField("下载带宽", node.down, Modifier.weight(1f), enabled = editable) { change(node.copy(down = it)) }
-                        }
-                    }
-                }
+            PanelLine()
+            NodeField("服务器地址", node.host, "域名或 IP", imported, KeyboardType.Uri, enabled = editable) {
+                change(node.copy(host = it))
             }
-            Spacer(Modifier.height(12.dp))
+            PanelLine()
+            NodeField("端口", node.port, reviewing = imported, keyboard = KeyboardType.Number,
+                invalid = !validPort && node.port.isNotEmpty(), enabled = editable) {
+                change(node.copy(port = it))
+            }
+            PanelLine()
+            NodeField("密码", node.password, "必填", imported, secret = true, enabled = editable) {
+                change(node.copy(password = it))
+            }
         }
-        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (canStart) {
-                OutlinedButton(
-                    onClick = { submit(false) }, enabled = ready,
-                    modifier = Modifier.weight(1f).heightIn(min = 50.dp), shape = fieldShape
-                ) { Text("仅保存") }
+        if (!validPort && node.port.isNotEmpty()) {
+            Text("端口应为 1–65535", Modifier.padding(start = 12.dp, top = 6.dp), color = palette.error)
+        }
+        val certificateSummary = when {
+            needsCa -> SELECT_CA
+            node.pin.isNotBlank() -> "固定证书指纹"
+            node.ca.isNotBlank() -> "自定义 CA 证书"
+            else -> "系统默认"
+        }
+        val certInOverview = original == null || imported || needsCa
+        val editCertificate = { focus.clearFocus(); openCertificate(true) }
+        if (certInOverview) {
+            Spacer(Modifier.height(14.dp))
+            Column(Modifier.panel()) {
+                MenuRow(null, "证书验证", certificateSummary, editable, onClick = editCertificate)
+                PanelLine()
+                MenuRow(null, if (expanded) "收起高级设置" else "高级设置", enabled = editable) {
+                    expanded = !expanded
+                }
             }
-            Button(
-                onClick = { submit(canStart) },
-                enabled = ready, modifier = Modifier.weight(1.5f).heightIn(min = 50.dp), shape = fieldShape
-            ) {
-                Text(when {
-                    saving -> "正在保存"
-                    canStart -> "保存并启动"
-                    active -> "保存并应用"
-                    original == null -> "保存为备用"
-                    else -> "保存修改"
-                }, fontSize = 16.sp)
+        } else {
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp)
+                .clickable(enabled = editable) { expanded = !expanded }
+                .padding(horizontal = 4.dp).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("高级设置", fontSize = 19.sp, color = ink, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(4.dp))
+                Box(Modifier.rotate(if (expanded) 180f else 0f)) { Glyph(Mark.Expand, ink, 22.dp) }
             }
+        }
+        if (expanded) {
+            Spacer(Modifier.height(8.dp))
+            NodeAdvancedFields(node, editable, change, if (certInOverview) null else certificateSummary, editCertificate)
+        }
+        if (canStart && original == null) {
+            Row(Modifier.padding(start = 6.dp, top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Mark.Shield, palette.onSurfaceVariant, 24.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("首次启动需要允许 VPN 连接", fontSize = 16.sp, color = palette.onSurfaceVariant)
+            }
+        }
+        if (canStart) state.mode.startWarning?.let { warning ->
+            Row(Modifier.padding(start = 6.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Mark.Alert, warningInk, 24.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(warning, fontSize = 16.sp, lineHeight = 22.sp, color = warningInk)
+            }
+        }
+        Spacer(Modifier.height(if (original == null) 24.dp else 32.dp))
+        ActionButton(when {
+            saving -> "正在保存"
+            canStart -> "保存并启动"
+            active -> "保存并应用"
+            original == null -> "保存为备用"
+            else -> "保存修改"
+        }, { submit(canStart) }, enabled = ready)
+        if (canStart) {
+            TextButton(onClick = { submit(false) }, enabled = ready,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 48.dp)) {
+                Text("仅保存", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        if (original != null || imported && !active) {
+            var showImport by remember { mutableStateOf(false) }
+            TextButton(onClick = { showImport = !showImport }, enabled = editable,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Text(if (showImport) "收起导入选项" else "重新导入配置")
+            }
+            if (showImport) ImportButtons(Modifier, send, editable)
+        }
+    }
+}
+
+@Composable
+private fun NodeAdvancedFields(node: Node, editable: Boolean, change: (Node) -> Unit,
+                               certificateSummary: String?, editCertificate: () -> Unit) {
+    var bandwidth by retain { mutableStateOf(false) }
+    Column(Modifier.panel()) {
+        NodeField("TLS 服务器名称", node.sni, "使用服务器地址", keyboard = KeyboardType.Uri, enabled = editable) {
+            change(node.copy(sni = it))
+        }
+        if (certificateSummary != null) {
+            PanelLine()
+            MenuRow(null, "证书验证", certificateSummary, editable, onClick = editCertificate)
+        }
+        PanelLine()
+        NodeField("混淆密码", node.obfs, "未设置", secret = true, enabled = editable) {
+            change(node.copy(obfs = it))
+        }
+        PanelLine()
+        val limit = if (node.up.isBlank() && node.down.isBlank()) "未设置" else "已设置"
+        MenuRow(null, "带宽限制", limit, editable) { bandwidth = !bandwidth }
+        if (bandwidth) {
+            PanelLine()
+            NodeField("上传带宽", node.up, "例如 10 Mbps", enabled = editable) { change(node.copy(up = it)) }
+            PanelLine()
+            NodeField("下载带宽", node.down, "例如 50 Mbps", enabled = editable) { change(node.copy(down = it)) }
         }
     }
 }

@@ -6,35 +6,44 @@ use cpui::{BaseColor, Color, IconName as Icon, Theme, Ui};
 mod assessments;
 mod connections;
 mod home;
+mod imports;
+mod scene;
+mod tools;
+mod widgets;
+
+use widgets::*;
 mod rules;
 mod servers;
 mod settings;
 #[cfg(test)]
 mod tests;
 
-const PAGE_X: f32 = 16.;
-const PAGE_Y: f32 = 8.;
-const SECTION_GAP: f32 = 10.;
-const CARD_PADDING: f32 = 12.;
+pub const WINDOW_WIDTH: u32 = 768;
+pub const WINDOW_HEIGHT: u32 = 512;
 
 pub fn themes() -> (Theme, Theme) {
     let base = |theme: Theme, accent| {
-        theme
+        let mut theme = theme
             .with_base_color(BaseColor::Slate)
             .with_accent(Color::hex(accent))
             .with_radius(9)
-            .with_font_size(14.)
+            .with_font_size(16.);
+        theme.control_height = 40.;
+        theme.control_height_sm = 30.;
+        theme.control_height_lg = 46.;
+        theme.spacing = 6.;
+        theme
     };
-    let mut light = base(Theme::light(), 0x5c4bd8);
-    light.background = Color::hex(0xf6f5fe);
-    light.foreground = Color::hex(0x25224b);
+    let mut light = base(Theme::light(), 0x7034ea);
+    light.background = Color::hex(0xf9f7ff);
+    light.foreground = Color::hex(0x200d3e);
     light.surface = Color::hex(0xffffff);
     light.muted = Color::hex(0xf0effc);
-    light.muted_foreground = Color::hex(0x605e80);
-    light.border = Color::hex(0xe1def4);
-    light.border_strong = Color::hex(0xbab4da);
-    light.secondary = Color::hex(0xeae7ff);
-    light.secondary_foreground = Color::hex(0x473ba7);
+    light.muted_foreground = Color::hex(0x605971);
+    light.border = Color::hex(0xddd1f6);
+    light.border_strong = Color::hex(0xcdbbf2);
+    light.secondary = Color::hex(0xe9dafa);
+    light.secondary_foreground = Color::hex(0x35196b);
     light.success = light.accent;
     light.success_foreground = light.accent_foreground;
     light.shadow = Color::hex(0x43348c).alpha(0.08);
@@ -53,15 +62,31 @@ pub fn themes() -> (Theme, Theme) {
     (light, dark)
 }
 
-#[derive(Clone, Copy, Default, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 enum Page {
     #[default]
     Home,
-    Connections,
-    Adaptive,
     Server,
+    Import,
+    Advanced,
+    Capture,
+    Policy,
     Exceptions,
+    RuleEditor,
+    Rehearsal,
+    Library,
+    Adaptive,
+    Trouble,
+    Check,
+    Connections,
+    Detail,
+    Diagnostics,
+    Recovery,
+    Settings,
+    Traffic,
     Network,
+    Backup,
+    Port,
 }
 
 #[derive(Default)]
@@ -70,7 +95,11 @@ pub struct UiState {
     proxy_port_draft: Option<(u16, String)>,
     restored_id: u64,
     page: Page,
-    adaptive_back: Page,
+    history: Vec<Page>,
+    capture: Option<Capture>,
+    selected_connection: Option<Connection>,
+    expanded_assessment: Option<(String, String)>,
+    switching_server: Option<(Server, Server)>,
     editor: Option<settings::ServerForm>,
     editor_epoch: u64,
     deleting_server: Option<Server>,
@@ -88,23 +117,18 @@ pub struct UiState {
 }
 
 impl UiState {
-    pub fn server_changed(&mut self) {
-        // Do not suppress a later switch with the same redacted label.
+    pub fn connection_event(&mut self) {
+        // Tray actions, switches and interruptions may repeat the same message.
+        self.notice = None;
         self.dismissed.clear();
     }
 
     pub fn draw(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
         if self.restored_id != state.restored_id {
-            self.restored_id = state.restored_id;
-            self.editor = None;
-            self.deleting_server = None;
-            self.preview = None;
-            self.draft = None;
-            self.pending_rule_save = None;
-            self.diagnostics = None;
-            self.proxy_port_draft = None;
-            self.quick_change = None;
-            self.notice = None;
+            *self = Self {
+                restored_id: state.restored_id,
+                ..Self::default()
+            };
         }
         let mut dispatch = None;
         let mut submit = |action| {
@@ -112,54 +136,87 @@ impl UiState {
                 dispatch = Some(action);
             }
         };
-        ui.column().fill().children(|ui| {
-            self.finish_server_save(state);
-            self.finish_rule_save(state);
-            self.header(ui, state, &mut submit);
-            self.sync_form(state);
-            let page = self.page;
-            // Give replacement credentials fresh text widgets and undo state.
-            let epoch = if page == Page::Server {
-                self.editor_epoch
-            } else {
-                0
-            };
-            ui.key((page, epoch, self.restored_id), |ui| {
-                let content = match page {
-                    Page::Connections => Self::connection_list,
-                    Page::Adaptive => Self::assessments,
-                    Page::Home => Self::home,
-                    Page::Server => Self::server,
-                    Page::Exceptions => Self::rules,
-                    Page::Network => Self::network,
-                };
-                // The connection list scrolls independently below its fixed filters.
-                let body = if page == Page::Connections {
-                    ui.column()
-                } else {
-                    ui.scroll().px(PAGE_X)
-                };
-                body.fill()
-                    .py(PAGE_Y)
-                    .gap(SECTION_GAP)
-                    .children(|ui| content(self, ui, state, &mut submit));
-            });
-            self.feedback(ui, state);
-            if self.page == Page::Server && self.editor.is_some() {
-                self.server_actions(ui, state, &mut submit);
+
+        self.finish_server_save(state);
+        self.finish_rule_save(state);
+        self.sync_form(state);
+        // A tray start can supersede an unconfirmed selection.
+        if state.connected || state.connecting {
+            self.capture = None;
+        }
+        if state.message.is_empty() {
+            self.dismissed.clear();
+        }
+        let (width, height) = ui.window_size();
+        // 336 + 432 at the design size. As the window narrows, give the form
+        // priority so input, validation and row actions stay visible.
+        let inset = ((width - 620.) * 0.1 + 15.).clamp(12., 30.).round();
+        let left = (width * 0.4375)
+            .min(height * 0.83)
+            .min(width - 364. - 2. * inset)
+            .max(0.)
+            .round();
+        ui.row().fill().gap(0).children(|ui| {
+            if left > 0. {
+                self.status_pane(ui, state, &mut submit, left, height);
             }
+            ui.column().w(width - left).h_fill().gap(0).children(|ui| {
+                self.header(ui, state, inset);
+                let page = self.page;
+                let epoch = if matches!(page, Page::Server | Page::Advanced) {
+                    self.editor_epoch
+                } else {
+                    0
+                };
+                ui.key((page, epoch, self.restored_id), |ui| {
+                    let content = match page {
+                        Page::Home => Self::home,
+                        Page::Server => Self::server,
+                        Page::Import => Self::import_preview,
+                        Page::Advanced => Self::advanced,
+                        Page::Capture => Self::capture,
+                        Page::Policy => Self::policy,
+                        Page::Connections => Self::connection_list,
+                        Page::Detail => Self::connection_detail,
+                        Page::Adaptive => Self::assessments,
+                        Page::Exceptions => Self::rules,
+                        Page::RuleEditor => Self::rule_editor,
+                        Page::Rehearsal => Self::rehearsal,
+                        Page::Library => Self::library,
+                        Page::Trouble => Self::trouble,
+                        Page::Check => Self::check,
+                        Page::Diagnostics => Self::diagnostics,
+                        Page::Recovery => Self::recovery,
+                        Page::Settings => Self::settings,
+                        Page::Traffic => Self::traffic,
+                        Page::Network => Self::network,
+                        Page::Backup => Self::backup,
+                        Page::Port => Self::local_proxy,
+                    };
+                    let body = if page == Page::Connections {
+                        ui.column()
+                    } else {
+                        ui.scroll()
+                    };
+                    body.fill()
+                        .gap(0)
+                        .px(inset)
+                        .pb(16)
+                        .children(|ui| content(self, ui, state, &mut submit));
+                });
+                self.feedback(ui, state);
+            });
         });
-        self.import_preview(ui, state, &mut submit);
         self.confirm_server_delete(ui, state, &mut submit);
         if ui
             .alert_dialog("discard-server", "放弃服务器草稿？")
-            .description("返回首页会丢弃尚未保存的服务器修改。")
+            .description("尚未保存的服务器修改将丢失。")
             .cancel("继续编辑")
             .confirm("放弃修改")
             .danger()
             .confirmed()
         {
-            self.navigate(Page::Home);
+            self.exit_editor(state);
         }
         self.confirm(ui, state, &mut submit);
         if let Some(action) = dispatch {
@@ -170,35 +227,147 @@ impl UiState {
     }
 
     fn navigate(&mut self, page: Page) {
+        if page == self.page {
+            return;
+        }
+        if page == Page::Home {
+            self.history.clear();
+        } else if let Some(index) = self.history.iter().position(|&p| p == page) {
+            self.history.truncate(index);
+        } else {
+            self.history.push(self.page);
+        }
+        self.enter(page);
+    }
+
+    fn back(&mut self) {
+        let page = self.history.pop().unwrap_or_default();
+        self.enter(page);
+    }
+
+    fn enter(&mut self, page: Page) {
         self.diagnostics = None;
         self.proxy_port_draft = None;
-        if page == Page::Adaptive {
-            self.adaptive_back = self.page;
-        }
-        if page != Page::Connections {
+        self.capture = None;
+        if !matches!(page, Page::Connections | Page::Detail) {
             self.quick_change = None;
             self.expanded_process = None;
         }
+        if page != Page::Detail {
+            self.selected_connection = None;
+        }
+        if page != Page::Adaptive {
+            self.expanded_assessment = None;
+        }
+        if !matches!(page, Page::Exceptions | Page::RuleEditor) {
+            self.query.clear();
+        }
         self.page = page;
         self.notice = None;
-        self.query.clear();
         if page == Page::Home {
             self.editor = None;
         }
     }
 
-    fn header(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
-        let compact = ui.available_width() < 620.;
+    fn exit_editor(&mut self, state: &Snapshot) {
+        self.editor = None;
+        if state.settings.server.is_none() {
+            self.navigate(Page::Home);
+        }
+    }
+
+    fn title(&self, state: &Snapshot) -> &'static str {
+        match self.page {
+            Page::Home if state.recovery && !state.connected => "恢复网络",
+            Page::Home if state.repair_only => "恢复配置",
+            Page::Home if state.settings.server.is_none() => "添加服务器",
+            Page::Home => "连接设置",
+            Page::Server => match &self.editor {
+                None => "服务器",
+                Some(form) if form.original().is_some() => "编辑服务器",
+                Some(_) => "添加服务器",
+            },
+            Page::Import => "确认服务器",
+            Page::Advanced => "高级参数",
+            Page::Capture => "接管方式",
+            Page::Policy => "分流模式",
+            Page::Exceptions => "自定义规则",
+            Page::RuleEditor if self.editing_rule() => "编辑规则",
+            Page::RuleEditor => "添加规则",
+            Page::Rehearsal => "域名预演",
+            Page::Library => "规则库",
+            Page::Adaptive => "最近评估",
+            Page::Trouble => "排查问题",
+            Page::Check => "检查连接",
+            Page::Connections => "连接记录",
+            Page::Detail => "连接详情",
+            Page::Diagnostics => "诊断预览",
+            Page::Recovery => "恢复网络",
+            Page::Settings => "设置",
+            Page::Traffic => "流量统计",
+            Page::Network => "更新与维护",
+            Page::Backup => "配置备份与恢复",
+            Page::Port => "本地代理",
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui<'_>, state: &Snapshot, inset: f32) {
         ui.row()
             .w_fill()
-            .h(52)
-            .pl(20)
+            .h(38)
             .pr(6)
-            .gap(4)
+            .gap(0)
             .items_center()
             .children(|ui| {
-                self.navigation(ui, state, send, compact);
+                Self::drag_area(ui, |_| {});
                 Self::window_controls(ui);
+            });
+        ui.row()
+            .w_fill()
+            .h(62)
+            .pt(4)
+            .px(inset)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                if self.page != Page::Home {
+                    let edit = self.page == Page::Server && self.editor.is_some();
+                    let label = if edit && state.settings.server.is_some() {
+                        "返回服务器列表"
+                    } else if self.history.last().is_none_or(|p| *p == Page::Home) {
+                        "返回首页"
+                    } else {
+                        "返回"
+                    };
+                    if back_button(ui, label) {
+                        if edit {
+                            if self.editor.as_ref().is_some_and(|f| f.dirty()) {
+                                ui.open_dialog("discard-server");
+                            } else {
+                                self.exit_editor(state);
+                            }
+                        } else {
+                            if self.page == Page::Import {
+                                self.preview = None;
+                            }
+                            if self.page == Page::RuleEditor {
+                                self.draft = None;
+                                self.pending_rule_save = None;
+                            }
+                            self.back();
+                        }
+                    }
+                }
+                Self::drag_area(ui, |ui| {
+                    ui.text(self.title(state))
+                        .text_size(28)
+                        .font_bold()
+                        .truncate()
+                        .w_fill();
+                    if state.admin && self.page == Page::Home {
+                        ui.badge("管理员").icon(Icon::Shield);
+                    }
+                });
             });
     }
 
@@ -207,6 +376,7 @@ impl UiState {
         // area and center the icon without a text gap or a visible tooltip.
         let theme = Theme {
             spacing: 0.,
+            control_height: 38.,
             ..ui.theme()
         };
         if ui.with_theme(theme, |ui| {
@@ -253,7 +423,7 @@ impl UiState {
         let (_, area) = ui
             .row()
             .w_fill()
-            .h(52)
+            .h(38)
             .items_center()
             .gap(8)
             .children_with_response(title);
@@ -266,147 +436,19 @@ impl UiState {
         }
     }
 
-    fn navigation(
-        &mut self,
-        ui: &mut Ui<'_>,
-        state: &Snapshot,
-        send: &mut dyn FnMut(Action),
-        compact: bool,
-    ) {
-        ui.row()
-            .w_fill()
-            .pr(8)
-            .gap(8)
-            .items_center()
-            .children(|ui| {
-                if self.page == Page::Home {
-                    Self::drag_area(ui, |ui| {
-                        ui.row().items_baseline().gap(0).children(|ui| {
-                            ui.text("Ro").font_bold().text_size(21).letter_spacing(-0.5);
-                            let accent = ui.theme().accent;
-                            ui.text("xi").font_bold().text_size(21).text_color(accent);
-                            ui.text(concat!("v", env!("CARGO_PKG_VERSION")))
-                                .ml(8)
-                                .text_sm()
-                                .muted();
-                        });
-                        if state.admin {
-                            ui.badge("管理员").icon(Icon::Shield);
-                        }
-                    });
-                    let mut startup = state.settings.autostart;
-                    if ui
-                        .switch(&mut startup, "开机启动")
-                        .disabled(state.busy || state.repair_only)
-                        .changed()
-                    {
-                        send(Action::Save(Settings {
-                            autostart: startup,
-                            ..state.settings.clone()
-                        }));
-                    }
-                    if ui
-                        .button("设置")
-                        .ghost()
-                        .icon(Icon::Settings)
-                        .when(compact, |b| b.icon_only().tooltip("设置"))
-                        .clicked()
-                    {
-                        self.navigate(Page::Server);
-                    }
-                } else {
-                    let back = if self.page == Page::Adaptive {
-                        self.adaptive_back
-                    } else {
-                        Page::Home
-                    };
-                    let back_label = if back == Page::Connections {
-                        "返回连接"
-                    } else {
-                        "返回首页"
-                    };
-                    if ui
-                        .button(back_label)
-                        .icon(Icon::ArrowLeft)
-                        .icon_only()
-                        .tooltip(back_label)
-                        .ghost()
-                        .clicked()
-                    {
-                        if back == Page::Home && self.editor.as_ref().is_some_and(|f| f.dirty()) {
-                            ui.open_dialog("discard-server");
-                        } else {
-                            self.navigate(back);
-                        }
-                        return;
-                    }
-                    if self.page == Page::Adaptive {
-                        Self::drag_area(ui, |ui| {
-                            ui.heading("自适应分流");
-                        });
-                        let mut adaptive = state.settings.adaptive;
-                        if ui
-                            .switch(&mut adaptive, "自动分流")
-                            .disabled(
-                                state.busy
-                                    || state.repair_only
-                                    || state.settings.policy != Policy::Rule,
-                            )
-                            .changed()
-                        {
-                            send(Action::Save(Settings {
-                                adaptive,
-                                ..state.settings.clone()
-                            }));
-                        }
-                        return;
-                    }
-                    if self.page == Page::Connections {
-                        Self::drag_area(ui, |ui| {
-                            ui.heading("最近连接");
-                        });
-                        self.adaptive_entry(ui, state);
-                        if ui
-                            .button("清空全部记录")
-                            .small()
-                            .ghost()
-                            .disabled(state.recent.is_empty())
-                            .clicked()
-                        {
-                            send(Action::Clear);
-                        }
-                        return;
-                    }
-                    let mut tab = self.page;
-                    if ui
-                        .segmented(&mut tab)
-                        .aria_label("设置分类")
-                        .children(|group| {
-                            group.item(Page::Server, "服务器");
-                            group.item(Page::Exceptions, "手动规则");
-                            group.item(Page::Network, "更新与维护");
-                        })
-                    {
-                        self.navigate(tab);
-                    }
-                    Self::drag_area(ui, |_| {});
-                }
-            });
-    }
-
     fn feedback(&mut self, ui: &mut Ui<'_>, state: &Snapshot) {
         if let Some(message) = self.notice.as_ref() {
             let closed = ui
                 .column()
                 .w_fill()
-                .px(PAGE_X)
-                .pb(PAGE_Y)
+                .px(16)
+                .pb(8)
                 .children(|ui| ui.alert(message).danger().closable().closed());
             if closed {
                 self.notice = None;
             }
         } else if !state.message.is_empty() && self.dismissed != state.message {
-            let closed = ui.column().w_fill().px(PAGE_X).pb(PAGE_Y).children(|ui| {
+            let closed = ui.column().w_fill().px(16).pb(8).children(|ui| {
                 ui.alert(&state.message)
                     .when(state.error, |a| a.danger())
                     .when(!state.error, |a| a.primary())
@@ -429,153 +471,35 @@ impl UiState {
             }
         }
         if let Some(prompt) = self.prompt.as_ref() {
-            if ui
-                .alert_dialog(
+            let modal_theme = Theme {
+                spacing: 10.,
+                ..ui.theme()
+            };
+            if ui.with_theme(modal_theme, |ui| {
+                ui.alert_dialog(
                     "permission",
-                    if prompt.accept == "恢复配置" {
-                        "恢复配置"
-                    } else {
-                        "确认网络操作"
+                    match prompt.accept {
+                        "恢复配置" => "恢复配置？",
+                        "恢复网络" => "恢复网络？",
+                        "申请权限并重启"
+                            if state.settings.capture == Capture::Tun && !state.recovery =>
+                        {
+                            "启用 TUN 需要管理员权限"
+                        }
+                        "申请权限并重启" => "以管理员身份重启？",
+                        "临时替换" => "临时替换系统代理？",
+                        "启用 TUN" => "启用 TUN？",
+                        _ => "确认网络操作",
                     },
                 )
                 .description(&prompt.note)
                 .cancel("取消")
                 .confirm(prompt.accept)
                 .confirmed()
-            {
+            }) {
                 send(Action::Confirm);
             } else if ui.dialog_dismissed("permission") {
                 send(Action::Cancel);
-            }
-        }
-    }
-
-    fn paste(&mut self, ui: &mut Ui<'_>) {
-        let Some(text) = ui.clipboard_text() else {
-            self.notice = Some("剪贴板中没有文本，请先复制 Hysteria 2 分享链接。".into());
-            return;
-        };
-        // The full URL must never enter a field, log, toast or clipboard history.
-        match parse_link(text.trim()) {
-            Ok(server) => {
-                self.notice = None;
-                self.preview = Some(server);
-                ui.open_dialog("import");
-            }
-            Err(e) => self.notice = Some(e.to_string()),
-        }
-    }
-
-    fn pick_yaml(&mut self, ui: &mut Ui<'_>) {
-        match crate::import::pick_yaml() {
-            Ok(Some(server)) => {
-                self.notice = None;
-                self.preview = Some(server);
-                ui.open_dialog("import");
-            }
-            Ok(None) => {}
-            Err(e) => self.notice = Some(e.to_string()),
-        }
-    }
-
-    fn import_preview(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
-        if let Some(server) = &self.preview {
-            let mut accepted = false;
-            let mut start = false;
-            ui.dialog("import").title("确认导入服务器").children(|ui| {
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(format!("{} · {}", server.host, server.port))
-                        .font_semibold()
-                        .when(server.host.len() > 64, |t| t.text_sm())
-                        .w_fill();
-                    if !server.sni.is_empty() && !server.sni.eq_ignore_ascii_case(&server.host) {
-                        ui.text(format!("SNI  {}", server.sni))
-                            .muted()
-                            .text_sm()
-                            .w_fill();
-                    }
-                    if !server.obfs.is_empty() {
-                        ui.text(format!("混淆  {}", server.obfs))
-                            .muted()
-                            .text_sm()
-                            .w_fill();
-                    }
-                });
-                let fingerprint = server.fingerprint.trim().replace(':', "");
-                if !fingerprint.is_empty() {
-                    ui.row().w_fill().items_center().children(|ui| {
-                        ui.text("请与服务器核对 SHA-256 指纹").font_medium();
-                        ui.spacer();
-                        if ui.button("复制指纹").small().outline().clicked() {
-                            ui.copy_text(&fingerprint);
-                        }
-                    });
-                    ui.text(&fingerprint).mono().text_sm().w_fill().selectable();
-                } else if !server.ca_pem.is_empty() {
-                    ui.alert("将使用导入的 CA 证书，请确认来源可信。").warning();
-                }
-                let dirty = self.editor.as_ref().is_some_and(|form| form.dirty());
-                let quick = !dirty
-                    && state.settings.server.is_none()
-                    && !state.recovery
-                    && !state.busy
-                    && !state.connected;
-                if dirty {
-                    ui.text("填入后会覆盖表单中尚未保存的修改。")
-                        .muted()
-                        .w_fill();
-                }
-                if state.settings.server.is_some() {
-                    let note = match self.editor.as_ref().and_then(|form| form.original()) {
-                        None => "保存为备用服务器，当前连接不变。",
-                        Some(original) if Some(original) == state.settings.server.as_ref() => {
-                            "保存后将更新当前服务器。"
-                        }
-                        Some(_) => "保存后将更新正在编辑的备用服务器。",
-                    };
-                    ui.text(note).muted().w_fill();
-                }
-                ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                    if ui.button("取消").ghost().clicked() {
-                        ui.close_dialog("import");
-                    }
-                    if ui
-                        .button("填入表单")
-                        .when(quick, |b| b.outline())
-                        .when(!quick, |b| b.primary())
-                        .clicked()
-                    {
-                        accepted = true;
-                        ui.close_dialog("import");
-                    }
-                    if quick && ui.button("保存并启动").primary().clicked() {
-                        if self.editor.is_some() {
-                            accepted = true;
-                            start = true;
-                        } else {
-                            send(Action::SaveAndConnect(Settings {
-                                server: Some(server.clone()),
-                                ..state.settings.clone()
-                            }));
-                        }
-                        ui.close_dialog("import");
-                    }
-                });
-            });
-            if accepted {
-                self.navigate(Page::Server);
-                if self.editor.is_none() {
-                    self.edit_server(None);
-                }
-                if let (Some(editor), Some(server)) = (&mut self.editor, self.preview.take()) {
-                    editor.populate(server);
-                    self.editor_epoch = self.editor_epoch.wrapping_add(1);
-                    if start {
-                        self.submit_server(state, true, send);
-                    }
-                }
-            } else if !ui.is_dialog_open("import") {
-                self.preview = None;
             }
         }
     }
