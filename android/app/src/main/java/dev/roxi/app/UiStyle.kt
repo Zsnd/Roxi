@@ -111,7 +111,7 @@ internal fun ChoiceBar(
 
 internal enum class Mark {
     Home, Sliders, Flows, Back, Next, Down, Up, Add, Check, Cross, Power, Search, Trash,
-    Server, Update, Timer, File, Link, Eye, Hidden, Branch, Expand
+    Server, Update, Timer, File, Link, Eye, Hidden, Branch, Expand, Scan, Edit
 }
 
 @Composable
@@ -165,6 +165,15 @@ internal fun Glyph(mark: Mark, color: Color = LocalContentColor.current, side: D
                 Mark.Back -> path(14,5, 7,12, 14,19)
                 Mark.Next -> path(9,6, 15,12, 9,18)
                 Mark.Expand -> path(6,9, 12,15, 18,9)
+                Mark.Scan -> {
+                    path(4,9, 4,4, 9,4); path(15,4, 20,4, 20,9)
+                    path(4,15, 4,20, 9,20); path(15,20, 20,20, 20,15)
+                    path(7,12, 17,12)
+                }
+                Mark.Edit -> {
+                    path(4,16, 16,4, 20,8, 8,20, 4,20, 4,16)
+                    path(13,7, 17,11)
+                }
                 Mark.Down -> { path(12,3, 12,21); path(5,14, 12,21, 19,14) }
                 Mark.Up -> { path(12,21, 12,3); path(5,10, 12,3, 19,10) }
                 Mark.Add -> { path(4,12, 20,12); path(12,4, 12,20) }

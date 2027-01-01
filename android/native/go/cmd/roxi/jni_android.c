@@ -193,6 +193,14 @@ JNIEXPORT jboolean JNICALL Java_dev_roxi_app_Native_updateDNS(JNIEnv *env, jobje
     return update(env, payload, 2);
 }
 
+JNIEXPORT jboolean JNICALL Java_dev_roxi_app_Native_probeBackup(JNIEnv *env, jobject self, jstring payload) {
+    return update(env, payload, 3);
+}
+
+JNIEXPORT void JNICALL Java_dev_roxi_app_Native_cancelBackup(JNIEnv *env, jobject self, jlong id) {
+    RoxiCancelBackup((int64_t)id);
+}
+
 JNIEXPORT jboolean JNICALL Java_dev_roxi_app_Native_validateRules(
     JNIEnv *env, jobject self, jstring path) {
     if (!path) return JNI_FALSE;

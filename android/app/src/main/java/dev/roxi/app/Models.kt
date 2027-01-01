@@ -38,22 +38,31 @@ data class UiState(
     val flows:List<Flow> = emptyList(),val adaptive:List<String> = emptyList(),
     val latency:String="—",val exitDelay:String="—", val testing:Boolean=false,
     val version:String="内置",val updating:Boolean=false,
-    val draft:Node?=null,val message:String="",val saved:Int=0,
+    val draft:ImportedNode?=null,val message:String="",
+    val backups:List<Node> = emptyList(),val autoSwitch:Boolean=false,
+    val serverRevision:Long=0,val serverResult:ServerResult?=null,
     val health:NodeHealth=NodeHealth.CHECKING,val ruleResult:RuleResult?=null,
     val probes:Boolean=true,val recover:Boolean=false,val events:List<TimelineItem> = emptyList(),
     val diagnosis:Diagnosis=Diagnosis(),val preview:Preview?=null,val ruleStatus:String=""
 )
 data class RuleResult(val edit:Cmd.EditRule,val saved:Boolean)
+class ImportedNode(val node:Node)
+data class ServerResult(val ticket:Any,val saved:Boolean)
 sealed interface Cmd {
     enum class Panel:Cmd { BASIC, FLOWS, ADAPTIVE }
     data object Toggle:Cmd
     data class ChangeMode(val mode:Mode):Cmd
-    data class Save(val node:Node,val start:Boolean=false):Cmd
+    sealed class ServerChange(val revision:Long):Cmd { val ticket=Any() }
+    class Save(val node:Node,val original:Node?,val start:Boolean,revision:Long):ServerChange(revision)
+    class SelectServer(val target:Node,revision:Long):ServerChange(revision)
+    class DeleteServer(val target:Node,revision:Long):ServerChange(revision)
+    class AutoSwitch(val enabled:Boolean,revision:Long):ServerChange(revision)
     data object ImportYaml:Cmd
     data object ImportLink:Cmd
+    data object ScanQr:Cmd
     data object CancelImport:Cmd
     data class ImportCa(val node:Node):Cmd
-    data object ClearDraft:Cmd
+    class ClearDraft(val imported:ImportedNode):Cmd
     data class EnableRule(val rule:Rule,val enabled:Boolean):Cmd
     class EditRule(val original:Rule?,val replacement:Rule?):Cmd
     data object Update:Cmd

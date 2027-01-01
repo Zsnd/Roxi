@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn server_change_notice_reports_when_no_tray_icon_accepts_it() {
+    let mut calls = 0;
+    assert!(!send_notice(
+        std::ptr::null_mut(),
+        "Roxi 服务器已切换",
+        "已手动切换服务器。",
+        NIIF_INFO,
+        |data| {
+            calls += 1;
+            assert_eq!(data.uFlags, NIF_INFO);
+            assert_eq!(data.dwInfoFlags, NIIF_INFO | NIIF_RESPECT_QUIET_TIME);
+            assert!(String::from_utf16_lossy(&data.szInfo).contains("手动切换"));
+            false
+        }
+    ));
+    assert_eq!(calls, 8);
+}
+
+#[test]
 fn interrupted_session_sends_a_single_windows_warning() {
     use crate::{controller::Interruption, model::Capture};
     for (reason, keyword) in [

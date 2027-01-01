@@ -87,7 +87,7 @@ internal fun HomePage(state: UiState, send: (Cmd) -> Unit, configure: () -> Unit
                         val title = state.node?.run { name.ifBlank { host } } ?: "手动配置"
                         Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Hint("Hysteria 2")
+                        Hint(if (state.node == null) "Hysteria 2" else "Hysteria 2 · 管理服务器（${state.backups.size + 1}）")
                     }
                     Glyph(Mark.Next, palette.onSurfaceVariant, 18.dp)
                 }

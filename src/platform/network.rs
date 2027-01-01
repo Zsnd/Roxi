@@ -148,6 +148,25 @@ impl Network {
         })
     }
 
+    fn has_uplink(&self) -> bool {
+        self.defaults().any(|r| {
+            self.adapters.iter().any(|a| {
+                a.luid == r.luid
+                    && !a.reserved_name()
+                    && a.ips.iter().any(|ip| {
+                        ip.is_ipv4() == r.destination.is_ipv4()
+                            && !ip.is_unspecified()
+                            && !ip.is_loopback()
+                            && !ip.is_multicast()
+                            && match ip {
+                                IpAddr::V4(v4) => !v4.is_link_local(),
+                                IpAddr::V6(v6) => !v6.is_unicast_link_local(),
+                            }
+                    })
+            })
+        })
+    }
+
     // Mihomo drops the optional IPv6 configuration on IPv4-only machines.
     // Windows assigns link-local addresses even when IPv6 has no uplink.
     fn needs_ipv6(&self) -> bool {
@@ -378,6 +397,10 @@ fn route_table() -> Result<Vec<MIB_IPFORWARD_ROW2>> {
 
 pub fn network_id() -> String {
     Network::read().map(|n| n.fingerprint()).unwrap_or_default()
+}
+
+pub fn same_uplink(expected: &str) -> bool {
+    Network::read().is_ok_and(|n| n.has_uplink() && n.fingerprint() == expected)
 }
 
 fn hardware_interface(luid: u64) -> bool {
@@ -692,6 +715,22 @@ mod tests {
             gateway: "fe80::1".parse().unwrap(),
             ..default_route(luid)
         }
+    }
+
+    #[test]
+    fn backup_checks_require_a_non_roxi_uplink_and_matching_source() {
+        let mut network = Network::snapshot(
+            vec![sample(NAME, 1), sample("LAN", 2)],
+            vec![default_route(1)],
+        );
+        assert!(!network.has_uplink());
+        network.routes.push(default_v6(2));
+        assert!(!network.has_uplink());
+        network.routes.push(default_route(2));
+        assert!(network.has_uplink());
+        network.adapters[1].up = false;
+        assert!(!network.has_uplink());
+        assert!(!Network::default().has_uplink());
     }
 
     #[test]

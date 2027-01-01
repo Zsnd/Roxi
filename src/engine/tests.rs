@@ -911,6 +911,38 @@ fn real_update_validates_via_local_hy2() -> Result<()> {
 }
 
 #[test]
+#[ignore = "Ephemeral local HY2 servers. Never takes over the system proxy or TUN."]
+fn spare_preview_and_handoff_keep_credentials_isolated() -> Result<()> {
+    let work = TempDir::new()?;
+    let other = TempDir::new()?;
+    let (_primary, mut settings, _) = local_hy2(work.path())?;
+    let (_spare, spare, _) = local_hy2(other.path())?;
+    let mut invalid = spare.server.clone().unwrap();
+    invalid.password = "incorrect".into();
+    settings.backups = vec![invalid, spare.server.unwrap()];
+    settings.auto_switch = true;
+    let mut core = Core::start(work.path(), &settings)?;
+    core.check_node()?;
+    let mut first = settings.clone();
+    first.select_backup(0)?;
+    assert!(crate::session::preview_change(work.path(), &first, &|| false).is_err());
+    core.check_node()?;
+    settings.select_backup(1)?;
+    drop(crate::session::preview_change(
+        work.path(),
+        &settings,
+        &|| false,
+    )?);
+    core.reload(&settings)?;
+    core.check_node()?;
+    assert!(matches!(
+        core.prepare_health_check()?(),
+        NodeHealth::Healthy(_)
+    ));
+    Ok(())
+}
+
+#[test]
 #[ignore = "Ephemeral Hysteria 2 server and in-memory TLS certificate. Requires PowerShell 7."]
 fn authenticated_hy2_loopback() -> Result<()> {
     let work = TempDir::new()?;

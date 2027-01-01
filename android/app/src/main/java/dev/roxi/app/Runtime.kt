@@ -91,6 +91,7 @@ class Runtime(private val app:Roxi) {
     private var lastTest=0L
     private var lastHealth=0L
     private var healthRequest:HealthRequest?=null
+    private val failover=Failover()
     private lateinit var monitor:SessionMonitor
     private lateinit var sampler:SessionSampler
     private var panel=Cmd.Panel.BASIC
@@ -153,14 +154,41 @@ class Runtime(private val app:Roxi) {
     }
 
     private fun cancelCheck(){
+        cancelFailover()
         testEpoch++
         autoTesting=false
         healthRequest?.cancel()
         healthRequest=null
     }
 
+    internal fun cancelFailover(){
+        failover.cancel()?.let{Native.cancelBackup(it)}
+    }
+
+    private fun probeNext(expected:Profile,api:LocalApi,service:Tunnel){
+        val (id,target)=failover.next()?:run{app.record(Event.BACKUPS_FAILED);return}
+        io.execute {
+            val passed=runCatching{Native.probeBackup(Policy.backupProbe(target,id,api.token))}.getOrDefault(false)
+            core.execute finish@{
+                if(!failover.complete(id,passed))return@finish
+                if(expected!==app.profile || api!==live || service!==tunnel || service.ending ||
+                    state.value.status!=Status.RUNNING || !state.value.probes || link.network==null ||
+                    link!=runCatching{service.physicalUplink()}.getOrNull()){
+                    cancelFailover()
+                    return@finish
+                }
+                if(!passed)probeNext(expected,api,service)
+                else if(!app.switchAutomatically(expected,target)){
+                    app.record(Event.SWITCH_FAILED)
+                    app.error("自动切换失败，请检查当前服务器和网络状态")
+                }
+            }
+        }
+    }
+
     fun probes(enabled:Boolean){
         if(enabled==state.value.probes)return
+        cancelFailover()
         nextFlowEpoch()
         state.update{it.copy(probes=enabled,preview=null)}
         if(enabled){
@@ -283,7 +311,8 @@ class Runtime(private val app:Roxi) {
             }
         }
         val previous=if(app.visible)lastTest else lastHealth
-        if(state.value.healthDue(link.network!=null,SystemClock.elapsedRealtime()-previous))measure()
+        val now=SystemClock.elapsedRealtime()
+        if(state.value.healthDue(link.network!=null,now-previous) || failover.due(now))measure()
     }
 
     private fun closeCore(reloading:Boolean=false){
@@ -335,6 +364,7 @@ class Runtime(private val app:Roxi) {
             return
         }
         val api=live?:start(net,null).also{tester=it}
+        val expected=app.profile
         val request=api.healthRequest()
         healthRequest=request
         val test=++testEpoch
@@ -366,6 +396,14 @@ class Runtime(private val app:Roxi) {
                     health=if(api===live)it.health.afterHandshake(health?.usable,health?.fresh==true) else it.health,
                     exitDelay=health.retainedExitDelay(it.exitDelay))}
                 if(event!=null)app.record(event)
+                val service=tunnel
+                if(api===live && expected===app.profile && service!=null &&
+                    failover.observe(expected,health?.usable,state.value.probes &&
+                        state.value.status==Status.RUNNING && !service.ending && link.network!=null,
+                        SystemClock.elapsedRealtime()){Native.cancelBackup(it)}){
+                    app.record(Event.TRY_BACKUPS)
+                    probeNext(expected,api,service)
+                }
             }
             if(ping==null)return@execute
             val dns=if(testDns && usable)runCatching{

@@ -84,8 +84,7 @@ object Policy {
         return JSONObject().put("rule-providers",providers).put("rules",JSONArray(lines(profile.mode,profile.rules)))
     }
 
-    fun config(profile:Profile,dir:File,port:Int,token:String,systemDns:List<String>,directIpv4Only:Boolean=false):JSONObject {
-        val n=Profiles.validate(requireNotNull(profile.node))
+    private fun outbound(n:Node):JSONObject {
         val outbound=JSONObject().put("type","hysteria2").put("name","HY2").put("server",n.host)
             .put("port",n.port.toInt()).put("udp",true).put("skip-cert-verify",false).put("password",n.password)
         if(n.sni.isNotEmpty()) outbound.put("sni",n.sni)
@@ -93,6 +92,18 @@ object Policy {
         if(n.pin.isNotEmpty()) outbound.put("fingerprint",n.pin)
         if(n.up.isNotEmpty()) outbound.put("up",n.up)
         if(n.down.isNotEmpty()) outbound.put("down",n.down)
+        return outbound
+    }
+
+    internal fun backupProbe(node:Node,id:Long,token:String):String {
+        val n=Profiles.validate(node)
+        return outbound(n).put("id",id).put("token",token)
+            .put("ca",if(n.pin.isEmpty())n.ca else "").toString()
+    }
+
+    fun config(profile:Profile,dir:File,port:Int,token:String,systemDns:List<String>,directIpv4Only:Boolean=false):JSONObject {
+        val n=Profiles.validate(requireNotNull(profile.node))
+        val outbound=outbound(n)
         val physical=JSONArray(physicalDns(systemDns).map{if(':' in it)"[$it]:53" else it})
         val local=JSONObject()
         lan.forEach{local.put("+.$it",physical)}

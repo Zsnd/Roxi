@@ -1,6 +1,6 @@
-# Roxi Android 1.1.2 构建说明
+# Roxi Android 1.2.0 构建说明
 
-当前目标为 Android 10 及以上的 ARM64 手机。应用 ID 为 `dev.roxi.app`，对外版本号由 [根目录 Cargo.toml](../Cargo.toml) 的应用版本提供，1.1.2 的 `versionCode` 为 `10102`。应用通过 Android 的 `VpnService` 接管流量。
+当前目标为 Android 10 及以上的 ARM64 手机。应用 ID 为 `dev.roxi.app`，对外版本号由 [根目录 Cargo.toml](../Cargo.toml) 的应用版本提供，1.2.0 的 `versionCode` 为 `10200`。应用通过 Android 的 `VpnService` 接管流量。
 
 [Gradle](app/build.gradle) 生成不可调试的未签名 release 包。正式 APK 在 Gradle 外使用专用发布密钥签名，构建脚本核对唯一签名者的 [SHA-256 证书指纹](release-cert.sha256)。开发密钥仅供 debug 构建使用。
 
@@ -19,6 +19,8 @@
 
 ## 生成 APK
 
+相机取景使用 CameraX 1.4.2，二维码在本机由 ZXing Core 3.5.3 解码。相机硬件为可选项。备用服务器验证使用 `probeBackup` 和 `cancelBackup` 两个 JNI 入口，候选服务器的私有 CA 仅加入该次验证使用的证书池。
+
 后台采样和分流使用同一个 Go 原生库的 `pollStats`、`drainClosed` 和 `adaptiveStep`。独立 HY2 连接检查还依赖内核的本地 `/proxies/HY2/health` 接口。更新内核后请完整重编，`-SkipNative` 会核对内核版本和这些 JNI 入口。正式 APK 的预检和真机覆盖升级见[验收说明](../docs/project/UPGRADE_TESTS.md)。
 
 ```powershell
@@ -32,12 +34,12 @@ pwsh -NoProfile -File .\scripts\package-android.ps1 -Unsigned
 1. 校验八份内置 MRS 规则。优先使用 Android 资源或已有的 `runtime` 快照，缺少时从固定提交下载并比对 SHA-256。生成 `assets/rules` 和 `assets/licenses`，不改动 Windows 客户端和代理设置。
 2. 调用 [build-android-core.ps1](../scripts/build-android-core.ps1) 运行 Go 分流、采样和 Android 接口测试，编译 `android/app/src/main/jniLibs/arm64-v8a/libroxi.so`。Gradle 排除旧版的 `libroxi_adaptive.so`，签名后再次检查。
 3. 运行 `:app:testDebugUnitTest` 和 `:app:assembleRelease`。Gradle 的原始输出位于 `android/app/build/outputs/apk/release/app-release-unsigned.apk`。
-4. 正式构建先核对 ZIP 对齐，再用 apksigner 签名。使用 SDK 的 apksigner、aapt2、zipalign 及 NDK 的 llvm-readelf 验证签名、包名、版本、不可调试标志、ZIP 对齐、资源内容和 APK 内各库的 ARM64 架构及 16 KiB 页兼容性。验证通过后复制至 `dist/Roxi-1.1.2-android-arm64.apk`，同时生成 `dist/Roxi-1.1.2-android-arm64.apk.sha256`。
+4. 正式构建先核对 ZIP 对齐，再用 apksigner 签名。使用 SDK 的 apksigner、aapt2、zipalign 及 NDK 的 llvm-readelf 验证签名、包名、版本、不可调试标志、ZIP 对齐、资源内容和 APK 内各库的 ARM64 架构及 16 KiB 页兼容性。验证通过后复制至 `dist/Roxi-1.2.0-android-arm64.apk`，同时生成 `dist/Roxi-1.2.0-android-arm64.apk.sha256`。
 
 脚本不会安装 APK 或操作手机。可以用以下命令复核交付文件。
 
 ```powershell
-$apk = '.\dist\Roxi-1.1.2-android-arm64.apk'
+$apk = '.\dist\Roxi-1.2.0-android-arm64.apk'
 $expected = (Get-Content -LiteralPath "$apk.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) {
     throw 'APK SHA-256 mismatch'

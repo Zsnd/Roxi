@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
 
 private enum class Page(val title: String, val mark: Mark? = null) {
     Home("首页", Mark.Home), Rules("规则", Mark.Sliders), Flows("连接", Mark.Flows),
-    Editor("服务器"), Traffic("流量统计"), Adaptive("自适应分流"), RuleEditor("手动规则"),
+    Servers("服务器"), Editor("编辑服务器"), Traffic("流量统计"), Adaptive("自适应分流"), RuleEditor("手动规则"),
     Diagnostics("诊断与设置"), Preview("域名预演")
 }
 
@@ -37,7 +37,12 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
     var editRule by retain { mutableStateOf<Rule?>(null) }
     // Never put credentials into Android's saved state or restoration bundle.
     var draft by retain { mutableStateOf(Node()) }
-    var awaitingSave by retain { mutableStateOf<Int?>(null) }
+    var original by retain { mutableStateOf<Node?>(null) }
+    var wasCurrent by retain { mutableStateOf(false) }
+    var fromList by retain { mutableStateOf(false) }
+    var imported by retain { mutableStateOf(false) }
+    var importSource by retain { mutableStateOf<Cmd?>(null) }
+    var awaiting by retain { mutableStateOf<Any?>(null) }
     var pickingApp by retain { mutableStateOf(false) }
     var editorKey by retain { mutableIntStateOf(0) }
     val messages = remember { SnackbarHostState() }
@@ -50,24 +55,46 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
     LaunchedEffect(panel) { currentSend(panel) }
 
     fun navigate(destination: Page) {
-        if (destination != page) send(Cmd.CancelImport)
+        if (destination != page) {
+            importSource = null
+            send(Cmd.CancelImport)
+        }
         if (page == Page.Preview && destination != page) send(Cmd.PreviewDomain(""))
         if (page == Page.Editor && destination != page) {
             draft = Node()
-            awaitingSave = null
+            original = null
+            imported = false
         }
         pickingApp = false
         page = destination
     }
 
     fun back() {
+        if (awaiting != null) return
         if (pickingApp) pickingApp = false
+        else if (page == Page.Editor && fromList) navigate(Page.Servers)
         else navigate(if (page == Page.Adaptive || page == Page.RuleEditor || page == Page.Preview) Page.Rules else Page.Home)
     }
 
-    fun editNode() {
-        draft = state.node ?: Node()
+    fun editNode(target: Node?) {
+        original = target
+        draft = target ?: Node()
+        wasCurrent = target === state.node
+        fromList = page == Page.Servers
+        imported = false
         navigate(Page.Editor)
+    }
+
+    fun dispatch(cmd: Cmd) {
+        if (awaiting != null) return
+        if (cmd == Cmd.ImportLink || cmd == Cmd.ImportYaml || cmd == Cmd.ScanQr || cmd is Cmd.ImportCa)
+            importSource = cmd
+        if (cmd is Cmd.ServerChange) {
+            importSource = null
+            send(Cmd.CancelImport)
+            awaiting = cmd.ticket
+        }
+        send(cmd)
     }
 
     fun edit(rule: Rule?) {
@@ -77,15 +104,28 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
 
     BackHandler(page != Page.Home) { back() }
     LaunchedEffect(state.draft) {
-        state.draft?.let {
-            draft = it
-            editorKey++
-            navigate(Page.Editor)
-            currentSend(Cmd.ClearDraft)
+        state.draft?.let { result ->
+            val source = importSource
+            importSource = null
+            if (source != null && awaiting == null) {
+                if (source is Cmd.ImportCa) {
+                    draft = draft.copy(ca = result.node.ca)
+                } else {
+                    if (page != Page.Editor) editNode(null)
+                    imported = true
+                    draft = result.node
+                }
+                editorKey++
+            }
+            currentSend(Cmd.ClearDraft(result))
         }
     }
-    LaunchedEffect(state.saved) {
-        if (awaitingSave != null && state.saved != awaitingSave) navigate(Page.Home)
+    LaunchedEffect(state.serverResult) {
+        val result = state.serverResult ?: return@LaunchedEffect
+        if (awaiting === result.ticket) {
+            awaiting = null
+            if (result.saved && page == Page.Editor) back()
+        }
     }
     LaunchedEffect(state.message) {
         if (state.message.isNotBlank()) {
@@ -122,14 +162,20 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
                             Spacer(Modifier.weight(1f))
                             TextButton(onClick = { navigate(Page.Diagnostics) }) { Text("诊断与设置") }
                         } else {
-                            if (page.mark == null) Tool(Mark.Back, "返回", tint = palette.onSurface) { back() }
+                            if (page.mark == null) Tool(Mark.Back, "返回", awaiting == null, palette.onSurface) { back() }
                             else Spacer(Modifier.width(8.dp))
                             Title(when {
                                 pickingApp -> "选择应用"
                                 page == Page.RuleEditor && editRule == null -> "添加规则"
+                                page == Page.Editor && original == null -> "添加服务器"
                                 else -> page.title
                             })
                             when (page) {
+                                Page.Servers -> TextButton(onClick = { editNode(null) },
+                                    enabled = !state.switching && awaiting == null && state.backups.size < MAX_SERVERS - 1) {
+                                    Glyph(Mark.Add, side = 18.dp)
+                                    Text("添加")
+                                }
                                 Page.Rules -> if (state.rules.isNotEmpty()) {
                                     Tool(Mark.Add, "添加规则", !state.switching) { edit(null) }
                                 }
@@ -144,7 +190,10 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
             ) { insets ->
                 Box(Modifier.padding(insets).fillMaxSize()) {
                     when (page) {
-                        Page.Home -> HomePage(state, send, ::editNode) { navigate(Page.Traffic) }
+                        Page.Home -> HomePage(state, ::dispatch, {
+                            if (state.node == null) editNode(null) else navigate(Page.Servers)
+                        }) { navigate(Page.Traffic) }
+                        Page.Servers -> ServersPage(state, awaiting != null, ::dispatch, ::editNode)
                         Page.Traffic -> TrafficPage(state)
                         Page.Flows -> FlowsPage(state, send)
                         Page.Adaptive -> AdaptivePage(state)
@@ -153,10 +202,9 @@ fun RoxiApp(state: UiState, send: (Cmd) -> Unit) = RoxiTheme {
                         Page.Preview -> PreviewPage(state, send)
                         Page.RuleEditor -> RuleEditor(state, send, editRule, pickingApp, { pickingApp = it }, ::back)
                         Page.Editor -> key(editorKey) {
-                            NodeEditor(state, draft, { draft = it }, send) { start ->
-                                send(Cmd.CancelImport)
-                                awaitingSave = state.saved
-                                send(Cmd.Save(draft, start))
+                            NodeEditor(state, draft, original, imported, awaiting != null,
+                                state.editTarget(original, wasCurrent), { if (awaiting == null) draft = it }, ::dispatch) { start ->
+                                dispatch(Cmd.Save(draft, original, start, state.serverRevision))
                             }
                         }
                     }

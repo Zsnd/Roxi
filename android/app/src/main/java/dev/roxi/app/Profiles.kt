@@ -12,7 +12,8 @@ import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 
-data class Profile(val node:Node?=null, val mode:Mode=Mode.RULE, val rules:List<Rule> = emptyList())
+data class Profile(val node:Node?=null,val mode:Mode=Mode.RULE,val rules:List<Rule> = emptyList(),
+                   val backups:List<Node> = emptyList(),val autoSwitch:Boolean=false)
 class UserError(message:String):Exception(message)
 internal fun checkUser(ok:Boolean,msg:String) { if(!ok) throw UserError(msg) }
 
@@ -103,11 +104,19 @@ object Profiles {
         return n
     }
 
-    fun encode(p:Profile):String {
-        val json=JSONObject().put("mode",p.mode.name)
-        p.node?.let{ n->json.put("node", JSONObject().put("name",n.name).put("host",n.host)
+    private fun encodeNode(n:Node)=JSONObject().put("name",n.name).put("host",n.host)
             .put("port",n.port).put("password",n.password).put("sni",n.sni).put("pin",n.pin)
-            .put("obfs",n.obfs).put("ca",n.ca).put("up",n.up).put("down",n.down)) }
+            .put("obfs",n.obfs).put("ca",n.ca).put("up",n.up).put("down",n.down)
+
+    private fun decodeNode(it:JSONObject)=validate(Node(
+        it.getString("name"),it.getString("host"),it.getString("port"),it.getString("password"),
+        it.getString("sni"),it.getString("pin"),it.getString("obfs"),it.getString("ca"),
+        it.getString("up"),it.getString("down")))
+
+    fun encode(p:Profile):String {
+        val json=JSONObject().put("mode",p.mode.name).put("autoSwitch",p.autoSwitch)
+        p.node?.let{json.put("node",encodeNode(it))}
+        json.put("backups",JSONArray(p.backups.map(::encodeNode)))
         val rules=JSONArray()
         p.rules.forEach {r->rules.put(JSONObject().put("value",r.value).put("proxy",r.proxy)
             .put("app",r.isApp).put("enabled",r.enabled))}
@@ -116,13 +125,14 @@ object Profiles {
 
     fun decode(raw:String):Profile {
         val j=JSONObject(raw)
-        val n=j.optJSONObject("node")?.let{
-            validate(Node(it.getString("name"),it.getString("host"),it.getString("port"),it.getString("password"),
-                it.getString("sni"),it.getString("pin"),it.getString("obfs"),it.getString("ca"),
-                it.getString("up"),it.getString("down")))
-        }
+        // 1.1.2 stored only "node". Keep it selected without rewriting the vault on startup.
+        val n=if(j.has("node"))decodeNode(j.getJSONObject("node")) else null
+        val b=if(j.has("backups"))j.getJSONArray("backups") else JSONArray()
+        checkUser(b.length()<MAX_SERVERS,"服务器数量超出限制")
+        val backups=List(b.length()){decodeNode(b.getJSONObject(it))}
+        val autoSwitch=j.has("autoSwitch") && j.getBoolean("autoSwitch")
         val a=j.getJSONArray("rules")
         val list=List(a.length()){i->a.getJSONObject(i).let{Rule(it.getString("value"),it.getBoolean("proxy"),it.getBoolean("app"),it.getBoolean("enabled"))}}
-        return Profile(n,Mode.valueOf(j.getString("mode")),list)
+        return Profile(n,Mode.valueOf(j.getString("mode")),list,backups,autoSwitch).checkedServers()
     }
 }

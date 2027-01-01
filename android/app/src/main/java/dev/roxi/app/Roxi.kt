@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -45,7 +46,8 @@ class Roxi:Application(){
                 traffic=TrafficStore({vault.read("traffic")},{vault.write("traffic",it)},vault::isolateTraffic,::error)
                 snapshot=files.load()
                 ready=true
-                state.update{it.copy(node=profile.node,mode=profile.mode,rules=profile.rules,version=snapshot.title,
+                state.update{it.copy(node=profile.node,backups=profile.backups,autoSwitch=profile.autoSwitch,
+                    mode=profile.mode,rules=profile.rules,version=snapshot.title,
                     probes=settings.getBoolean("probes",true),recover=recovery.state.enabled,
                     ruleStatus="已通过关键域名校验",total=counts.total,month=counts.month)}
                 runCatching{RefreshJob.schedule(this)}
@@ -73,32 +75,44 @@ class Roxi:Application(){
         }
     }
 
-    private fun change(next:Profile,saved:Boolean){
+    private fun change(next:Profile,selection:Event?=null){
         Policy.lines(Mode.RULE,next.rules)
         val previous=profile
-        val changed=next!=previous
-        if(changed){
+        if(previous==next)return
+        runtime.cancelFailover()
+        val update=commitProfile(previous,next,{profile=it},{kind->
             runtime.closeTester()
-            val rulesOnly=previous.copy(rules=next.rules)==next
-            var applied=false
-            profile=next
-            try{
-                if(rulesOnly)runtime.refreshRules() else runtime.reload()
-                applied=true
-                vault.write("profile",Profiles.encode(next))
-                record(if(rulesOnly)Event.MANUAL else Event.CONFIG)
-            }catch(e:Throwable){
-                profile=previous
-                if(!rulesOnly || applied)runCatching{
-                    if(rulesOnly)runtime.refreshRules() else runtime.reload()
-                }.onFailure{runtime.tunnel?.let{runtime.stop(it)}}
-                throw e
-            }
+            if(kind==ProfileUpdate.RULES)runtime.refreshRules() else runtime.reload()
+        },{vault.write("profile",Profiles.encode(it))},{runtime.tunnel?.let{runtime.stop(it)}})
+        val serversChanged=previous.node!=next.node || previous.backups!=next.backups || previous.autoSwitch!=next.autoSwitch
+        val replaced=update==ProfileUpdate.RELOAD && previous.node!=next.node
+        state.update{it.copy(node=next.node,backups=next.backups,autoSwitch=next.autoSwitch,
+            serverRevision=if(serversChanged)it.serverRevision+1 else it.serverRevision,
+            rules=next.rules,mode=next.mode,
+            latency=if(replaced)"—" else it.latency,
+            diagnosis=if(replaced && !it.testing)Diagnosis() else it.diagnosis,
+            preview=if(update==ProfileUpdate.STORAGE)it.preview else null,
+            exitDelay=if(replaced)"—" else it.exitDelay)}
+        when(update){
+            ProfileUpdate.RULES->record(Event.MANUAL)
+            ProfileUpdate.RELOAD->record(selection?:Event.CONFIG)
+            ProfileUpdate.STORAGE->Unit
         }
-        state.update{ it.copy(node=next.node,rules=next.rules,mode=next.mode,saved=it.saved+if(saved)1 else 0,
-            latency=if(previous.node!=next.node)"—" else it.latency,
-            diagnosis=if(previous.node!=next.node && !it.testing)Diagnosis() else it.diagnosis,
-            preview=null,exitDelay=if(previous.node!=next.node)"—" else it.exitDelay)}
+        if(selection!=null && replaced){
+            if(visible)error(selection.label)
+            else main.post{Toast.makeText(this,selection.label,Toast.LENGTH_SHORT).show()}
+        }
+    }
+
+    // Only the core executor may commit a successfully authenticated candidate.
+    internal fun switchAutomatically(expected:Profile,target:Node):Boolean {
+        val current=state.value
+        if(expected!==profile || !expected.autoSwitch || !current.probes || expected.mode==Mode.DIRECT ||
+            current.status!=Status.RUNNING || runtime.tunnel?.ending!=false || expected.backups.none{it===target})return false
+        return runCatching {
+            val cmd=Cmd.SelectServer(target,current.serverRevision)
+            change(expected.changeServer(cmd,current),Event.SERVER_FAILOVER)
+        }.isSuccess
     }
 
     fun refresh(manual:Boolean,complete:()->Unit={}){
@@ -169,7 +183,7 @@ class Roxi:Application(){
     }
 
     internal val imports=ImportWorker(io,{ result->
-        result.onSuccess{node->state.update{it.copy(draft=node)}}
+        result.onSuccess{node->state.update{it.copy(draft=ImportedNode(node))}}
             .onFailure{error((it as? UserError)?.message?:"无法导入，请检查配置")}
     })
 
@@ -191,8 +205,8 @@ class Roxi:Application(){
 
     fun send(cmd:Cmd,requestVpn:()->Unit) {
         core.execute {
-            if(!ready && cmd!=Cmd.Dismiss){error("本地配置暂不可用");return@execute}
             try{
+                checkUser(ready || cmd==Cmd.Dismiss || cmd is Cmd.ClearDraft,"本地配置暂不可用")
                 when(cmd){
                     is Cmd.Panel->runtime.display(cmd)
                     Cmd.Toggle->when(state.value.status){
@@ -200,14 +214,16 @@ class Roxi:Application(){
                         Status.STOPPED->main.post(requestVpn)
                         else->Unit
                     }
-                    is Cmd.Save->{
-                        change(profile.copy(node=Profiles.validate(cmd.node)),true)
-                        if(cmd.start && runtime.tunnel==null)main.post(requestVpn)
+                    is Cmd.ServerChange->{
+                        val next=profile.changeServer(cmd,state.value)
+                        change(next,if(cmd is Cmd.SelectServer)Event.SERVER_SELECTED else null)
+                        state.update{it.copy(serverResult=ServerResult(cmd.ticket,true))}
+                        if(cmd is Cmd.Save && cmd.start && runtime.tunnel==null)main.post(requestVpn)
                     }
-                    is Cmd.ChangeMode->change(profile.copy(mode=cmd.mode),false)
-                    is Cmd.EnableRule->change(profile.copy(rules=profile.rules.toggle(cmd)),false)
+                    is Cmd.ChangeMode->change(profile.copy(mode=cmd.mode))
+                    is Cmd.EnableRule->change(profile.copy(rules=profile.rules.toggle(cmd)))
                     is Cmd.EditRule->{
-                        change(profile.copy(rules=profile.rules.edit(cmd)),false)
+                        change(profile.copy(rules=profile.rules.edit(cmd)))
                         state.update{it.copy(ruleResult=RuleResult(cmd,true))}
                     }
                     Cmd.Update->refresh(true)
@@ -225,10 +241,12 @@ class Roxi:Application(){
                     Cmd.Apps->apps()
                     Cmd.ClearFlows->runtime.clearFlows()
                     Cmd.Dismiss->state.update{it.copy(message="")}
-                    Cmd.ClearDraft->state.update{it.copy(draft=null)}
+                    is Cmd.ClearDraft->state.update{if(it.draft===cmd.imported)it.copy(draft=null) else it}
+                    Cmd.ScanQr->Unit
                     else->Unit
                 }
             }catch(e:Throwable){
+                if(cmd is Cmd.ServerChange)state.update{it.copy(serverResult=ServerResult(cmd.ticket,false))}
                 if(cmd is Cmd.EditRule)state.update{it.copy(ruleResult=RuleResult(cmd,false))}
                 android.util.Log.w("Roxi","operation: "+e.javaClass.simpleName)
                 error((e as? UserError)?.message?:"操作失败，请检查配置")

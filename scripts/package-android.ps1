@@ -208,7 +208,7 @@ foreach ($lib in $native) {
     if ($SkipNative) {
         $exports = & $readelf --wide --dyn-syms $library
         if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $lib." }
-        $required = 'Native_pollStats','Native_drainClosed','Native_adaptiveStep'
+        $required = 'Native_pollStats','Native_drainClosed','Native_adaptiveStep','Native_probeBackup','Native_cancelBackup'
         foreach ($method in $required) {
             if (!($exports -match "\sJava_dev_roxi_app_${method}$")) {
                 throw "Stale $lib (missing $method). Run without -SkipNative to rebuild."

@@ -17,20 +17,28 @@ enum Field {
 #[derive(Default)]
 pub(super) struct ServerForm {
     saved: Option<Server>,
+    pending: Option<PendingServer>,
     server: Server,
     port: String,
     advanced: bool,
     focus: Option<Field>,
 }
 
+struct PendingServer {
+    target: Server,
+    input: Server,
+    port: String,
+}
+
 impl ServerForm {
-    fn from_settings(settings: &Settings) -> Self {
-        let mut form = Self {
-            saved: settings.server.clone(),
-            ..Self::default()
-        };
-        form.populate(settings.server.clone().unwrap_or_default());
-        form
+    pub(super) fn original(&self) -> Option<&Server> {
+        self.saved.as_ref()
+    }
+
+    pub(super) fn dirty(&self) -> bool {
+        let empty = Server::default();
+        let saved = self.saved.as_ref().unwrap_or(&empty);
+        &self.server != saved || self.port != saved.port.to_string()
     }
 
     pub(super) fn populate(&mut self, server: Server) {
@@ -73,11 +81,38 @@ impl ServerForm {
             return Err(error);
         }
         self.focus = None;
-        let next = Settings {
-            server: Some(server),
-            ..current.clone()
+        // A failover can exchange the current server and a backup while an
+        // editor is open. Always edit the original profile, never its slot.
+        let mut next = current.clone();
+        let backup = match &self.saved {
+            Some(original) if current.server.as_ref() != Some(original) => {
+                let index = next
+                    .backups
+                    .iter()
+                    .position(|s| s == original)
+                    .context("原服务器已变更，请取消后重新编辑")?;
+                next.backups[index] = server;
+                Some(index)
+            }
+            None if current.server.is_some() => {
+                next.backups.push(server);
+                Some(next.backups.len() - 1)
+            }
+            _ => {
+                next.server = Some(server);
+                None
+            }
         };
-        next.validate()?;
+        let next = next.normalized()?;
+        let target = match backup {
+            Some(i) => &next.backups[i],
+            None => next.server.as_ref().context("未找到当前服务器")?,
+        };
+        self.pending = Some(PendingServer {
+            target: target.clone(),
+            input: self.server.clone(),
+            port: self.port.clone(),
+        });
         Ok(next)
     }
 
@@ -238,37 +273,48 @@ impl ServerForm {
 }
 
 impl UiState {
-    // Only the controller can commit credentials. Leave the draft in place
-    // while waiting for confirmation or if the backend rejects the save.
+    pub(super) fn edit_server(&mut self, original: Option<&Server>) {
+        let mut form = ServerForm {
+            saved: original.cloned(),
+            ..Default::default()
+        };
+        form.populate(original.cloned().unwrap_or_default());
+        self.editor = Some(form);
+        self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.notice = None;
+    }
+
+    // Only a matching committed profile can acknowledge an edit. A switch
+    // alone must not dismiss the editor or overwrite credentials in progress.
     pub(super) fn finish_server_save(&mut self, state: &Snapshot) {
-        if self.page == Page::Server
-            && !state.busy
-            && !state.error
-            && state.settings.server.is_some()
-            && self
-                .editor
-                .as_ref()
-                .is_some_and(|form| form.saved != state.settings.server)
+        let Some(form) = self.editor.as_mut() else {
+            return;
+        };
+        let Some(pending) = &form.pending else { return };
+        if state.busy
+            || (state.settings.server.as_ref() != Some(&pending.target)
+                && !state.settings.backups.contains(&pending.target))
         {
+            return;
+        }
+        // SaveAndConnect may commit before startup fails. Retrying from the
+        // same editor should correct that profile, not add a duplicate.
+        if state.error || form.server != pending.input || form.port != pending.port {
+            form.saved = Some(pending.target.clone());
+            form.pending = None;
+            return;
+        }
+        let first = form.saved.is_none() && state.settings.backups.is_empty();
+        self.editor = None;
+        self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        if first && self.page == Page::Server {
             self.navigate(Page::Home);
         }
     }
 
     pub(super) fn sync_form(&mut self, state: &Snapshot) {
-        if self.page == Page::Home {
-            self.editor = None;
-            return;
-        }
-        if self.page != Page::Server || (state.busy && self.editor.is_some()) {
-            return;
-        }
-        if self
-            .editor
-            .as_ref()
-            .is_none_or(|form| form.saved != state.settings.server)
-        {
-            self.editor = Some(ServerForm::from_settings(&state.settings));
-            self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        if self.page == Page::Server && self.editor.is_none() && state.settings.server.is_none() {
+            self.edit_server(None);
         }
     }
 
@@ -278,8 +324,18 @@ impl UiState {
         state: &Snapshot,
         send: &mut dyn FnMut(Action),
     ) {
+        let Some(form) = self.editor.as_ref() else {
+            self.server_list(ui, state, send);
+            return;
+        };
+        let heading = match form.original() {
+            None if state.settings.server.is_none() => "Hysteria 2 服务器",
+            None => "添加备用服务器",
+            Some(s) if Some(s) == state.settings.server.as_ref() => "编辑当前服务器",
+            Some(_) => "编辑备用服务器",
+        };
         ui.row().w_fill().items_center().gap(8).children(|ui| {
-            ui.heading("Hysteria 2 服务器");
+            ui.heading(heading);
             ui.spacer();
             if ui
                 .button("导入 YAML")
@@ -311,34 +367,6 @@ impl UiState {
             .children(|ui| {
                 form.fields(ui);
             });
-        if state.settings.server.is_some() {
-            ui.separator();
-            if ui
-                .button("删除服务器")
-                .icon(Icon::Trash)
-                .ghost()
-                .disabled(state.busy || state.connected)
-                .clicked()
-            {
-                ui.open_dialog("delete-server");
-            }
-            if state.connected {
-                ui.text("断开连接后可删除服务器。").text_sm().muted();
-            }
-            if ui
-                .alert_dialog("delete-server", "删除服务器？")
-                .description("删除本地服务器和密码，保留手动规则。")
-                .cancel("取消")
-                .confirm("删除")
-                .danger()
-                .confirmed()
-            {
-                send(Action::Save(Settings {
-                    server: None,
-                    ..state.settings.clone()
-                }));
-            }
-        }
     }
 
     pub(super) fn server_actions(
@@ -360,12 +388,23 @@ impl UiState {
             .children(|ui| {
                 ui.spacer();
                 if ui.button("取消").ghost().clicked() {
-                    self.navigate(Page::Home);
+                    self.editor = None;
+                    self.editor_epoch = self.editor_epoch.wrapping_add(1);
+                    self.notice = None;
+                    if first {
+                        self.navigate(Page::Home);
+                    }
                     return;
                 }
                 let save = ui
                     .button(if first {
                         "仅保存"
+                    } else if self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|form| form.original().is_none())
+                    {
+                        "保存为备用"
                     } else {
                         "保存服务器"
                     })
@@ -373,16 +412,25 @@ impl UiState {
                     .when(!quick, |b| b.primary().icon(Icon::Check))
                     .clicked();
                 let start = quick && ui.button("保存并启动").primary().clicked();
-                if (save || start)
-                    && let Some(form) = &mut self.editor
-                {
-                    match form.collect(&state.settings) {
-                        Ok(next) if start => send(Action::SaveAndConnect(next)),
-                        Ok(next) => send(Action::Save(next)),
-                        Err(e) => self.notice = Some(e.to_string()),
-                    }
+                if save || start {
+                    self.submit_server(state, start, send);
                 }
             });
+    }
+
+    pub(super) fn submit_server(
+        &mut self,
+        state: &Snapshot,
+        start: bool,
+        send: &mut dyn FnMut(Action),
+    ) {
+        if let Some(form) = &mut self.editor {
+            match form.collect(&state.settings) {
+                Ok(next) if start => send(Action::SaveAndConnect(next)),
+                Ok(next) => send(Action::Save(next)),
+                Err(e) => self.notice = Some(e.to_string()),
+            }
+        }
     }
 
     fn local_proxy(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {

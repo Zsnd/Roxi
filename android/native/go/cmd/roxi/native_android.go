@@ -93,11 +93,14 @@ func jniBytes(env *C.JNIEnv, read func() []byte) (result C.jbyteArray) {
 //export RoxiUpdate
 func RoxiUpdate(data *C.uint16_t, n, kind C.int) C.int {
 	payload := fromJNI(data, n)
-	if kind == 1 && updateRules(payload) || kind == 2 && updateDNS(payload) {
+	if kind == 1 && updateRules(payload) || kind == 2 && updateDNS(payload) || kind == 3 && probeBackup(payload) {
 		return 1
 	}
 	return 0
 }
+
+//export RoxiCancelBackup
+func RoxiCancelBackup(id C.int64_t) { cancelBackup(int64(id)) }
 
 //export RoxiValidateRules
 func RoxiValidateRules(dir *C.uint16_t, n C.int) C.int {

@@ -7,10 +7,10 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>v1.1.2</strong> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.2/Roxi-1.1.2-windows-x64-setup.exe">Windows 安装版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.2/Roxi-1.1.2-windows-x64.zip">Windows 便携版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.2/Roxi-1.1.2-android-arm64.apk">Android APK</a> ·
+  <strong>v1.2.0</strong> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.2.0/Roxi-1.2.0-windows-x64-setup.exe">Windows 安装版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.2.0/Roxi-1.2.0-windows-x64.zip">Windows 便携版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.2.0/Roxi-1.2.0-android-arm64.apk">Android APK</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/latest">最新版本与校验文件</a>
 </p>
 
@@ -21,6 +21,7 @@
 | 两端通用 | 支持内容 |
 | --- | --- |
 | 节点配置 | 手动填写、粘贴 `hy2://` 或 `hysteria2://` 链接、导入客户端 YAML |
+| 备用服务器 | 本机最多保存 32 台，手动切换或开启故障自动切换，切换成功后提醒 |
 | 分流模式 | 按规则、全局代理、全部直连 |
 | 手动规则 | 精确域名、通配符、域名后缀、单个 IP、CIDR 网段、应用 |
 | 远程规则 | 内置八份 [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 规则，每日检查或手动更新，校验失败保留旧版 |
@@ -35,6 +36,7 @@
 | 平台差异 | Windows 11 x64 | Android 10 及以上 ARM64 |
 | --- | --- | --- |
 | 流量接管 | 系统代理，或需管理员权限的 TUN（实验） | 系统 VPN，前台服务保持连接 |
+| 扫码导入 | 不支持 | 相机离线识别 HY2 链接，核对后保存 |
 | 本地代理 | HTTP 和 SOCKS5 共用 `127.0.0.1:5678`，停止后可改端口 | 不提供本地代理端口 |
 | 按应用分流 | 程序路径或进程名 | 应用包名 |
 | 自适应评估 | 仅在确认非计量的网络上评估 | 包括蜂窝网络，重新联网后复核 |
@@ -43,7 +45,7 @@
 | 数据保护 | Windows DPAPI，支持同机同账户配置备份和恢复 | Android Keystore，数据保存在应用私有目录 |
 | 软件更新 | 内置发布者公钥验证更新，支持一键更新重启 | 下载同签名的新 APK 覆盖安装 |
 
-当前仅支持**单个 HY2 节点**，暂不支持订阅、多节点切换或其他远程代理协议。
+每次使用一台 HY2 服务器。「自动切换」默认关闭。开启后，运行中连续两次检测到当前连接和同一台服务器的新连接都失败，才会依次验证备用服务器。第一台认证成功的备用服务器成为当前服务器，原服务器保留为备用。不会因原服务器恢复而自动切回。Android 需同时启用「主动探测」。
 
 ## 哪些连接会走代理？
 

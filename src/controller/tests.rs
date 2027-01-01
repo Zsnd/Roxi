@@ -545,6 +545,8 @@ fn manual_and_login_resume_require_a_successful_start_but_only_login_requires_au
         adaptive: false,
         proxy_port: 17890,
         server: Some(parse_link("hy2://fixture@example.org")?),
+        backups: Vec::new(),
+        auto_switch: false,
         capture: Capture::Tun,
         policy: Policy::Global,
         rules: vec![Rule {

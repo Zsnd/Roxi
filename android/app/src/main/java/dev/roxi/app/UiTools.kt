@@ -29,7 +29,7 @@ private fun Note(text: String) {
 }
 
 @Composable
-private fun Preference(title: String, detail: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+internal fun Preference(title: String, detail: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

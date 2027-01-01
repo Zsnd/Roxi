@@ -7,6 +7,7 @@ mod assessments;
 mod connections;
 mod home;
 mod rules;
+mod servers;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -72,6 +73,7 @@ pub struct UiState {
     adaptive_back: Page,
     editor: Option<settings::ServerForm>,
     editor_epoch: u64,
+    deleting_server: Option<Server>,
     preview: Option<Server>,
     draft: Option<rules::RuleForm>,
     pending_rule_save: Option<rules::PendingSave>,
@@ -86,10 +88,16 @@ pub struct UiState {
 }
 
 impl UiState {
+    pub fn server_changed(&mut self) {
+        // Do not suppress a later switch with the same redacted label.
+        self.dismissed.clear();
+    }
+
     pub fn draw(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
         if self.restored_id != state.restored_id {
             self.restored_id = state.restored_id;
             self.editor = None;
+            self.deleting_server = None;
             self.preview = None;
             self.draft = None;
             self.pending_rule_save = None;
@@ -137,11 +145,22 @@ impl UiState {
                     .children(|ui| content(self, ui, state, &mut submit));
             });
             self.feedback(ui, state);
-            if self.page == Page::Server {
+            if self.page == Page::Server && self.editor.is_some() {
                 self.server_actions(ui, state, &mut submit);
             }
         });
         self.import_preview(ui, state, &mut submit);
+        self.confirm_server_delete(ui, state, &mut submit);
+        if ui
+            .alert_dialog("discard-server", "放弃服务器草稿？")
+            .description("返回首页会丢弃尚未保存的服务器修改。")
+            .cancel("继续编辑")
+            .confirm("放弃修改")
+            .danger()
+            .confirmed()
+        {
+            self.navigate(Page::Home);
+        }
         self.confirm(ui, state, &mut submit);
         if let Some(action) = dispatch {
             self.notice = None;
@@ -314,7 +333,11 @@ impl UiState {
                         .ghost()
                         .clicked()
                     {
-                        self.navigate(back);
+                        if back == Page::Home && self.editor.as_ref().is_some_and(|f| f.dirty()) {
+                            ui.open_dialog("discard-server");
+                        } else {
+                            self.navigate(back);
+                        }
                         return;
                     }
                     if self.page == Page::Adaptive {
@@ -458,6 +481,7 @@ impl UiState {
     fn import_preview(&mut self, ui: &mut Ui<'_>, state: &Snapshot, send: &mut dyn FnMut(Action)) {
         if let Some(server) = &self.preview {
             let mut accepted = false;
+            let mut start = false;
             ui.dialog("import").title("确认导入服务器").children(|ui| {
                 ui.column().w_fill().gap(4).children(|ui| {
                     ui.text(format!("{} · {}", server.host, server.port))
@@ -490,12 +514,26 @@ impl UiState {
                 } else if !server.ca_pem.is_empty() {
                     ui.alert("将使用导入的 CA 证书，请确认来源可信。").warning();
                 }
-                let quick = state.settings.server.is_none()
+                let dirty = self.editor.as_ref().is_some_and(|form| form.dirty());
+                let quick = !dirty
+                    && state.settings.server.is_none()
                     && !state.recovery
                     && !state.busy
                     && !state.connected;
+                if dirty {
+                    ui.text("填入后会覆盖表单中尚未保存的修改。")
+                        .muted()
+                        .w_fill();
+                }
                 if state.settings.server.is_some() {
-                    ui.text("保存后将替换当前服务器。").muted().w_fill();
+                    let note = match self.editor.as_ref().and_then(|form| form.original()) {
+                        None => "保存为备用服务器，当前连接不变。",
+                        Some(original) if Some(original) == state.settings.server.as_ref() => {
+                            "保存后将更新当前服务器。"
+                        }
+                        Some(_) => "保存后将更新正在编辑的备用服务器。",
+                    };
+                    ui.text(note).muted().w_fill();
                 }
                 ui.row().w_fill().justify_end().gap(8).children(|ui| {
                     if ui.button("取消").ghost().clicked() {
@@ -511,20 +549,30 @@ impl UiState {
                         ui.close_dialog("import");
                     }
                     if quick && ui.button("保存并启动").primary().clicked() {
-                        send(Action::SaveAndConnect(Settings {
-                            server: Some(server.clone()),
-                            ..state.settings.clone()
-                        }));
+                        if self.editor.is_some() {
+                            accepted = true;
+                            start = true;
+                        } else {
+                            send(Action::SaveAndConnect(Settings {
+                                server: Some(server.clone()),
+                                ..state.settings.clone()
+                            }));
+                        }
                         ui.close_dialog("import");
                     }
                 });
             });
             if accepted {
                 self.navigate(Page::Server);
-                self.sync_form(state);
+                if self.editor.is_none() {
+                    self.edit_server(None);
+                }
                 if let (Some(editor), Some(server)) = (&mut self.editor, self.preview.take()) {
                     editor.populate(server);
                     self.editor_epoch = self.editor_epoch.wrapping_add(1);
+                    if start {
+                        self.submit_server(state, true, send);
+                    }
                 }
             } else if !ui.is_dialog_open("import") {
                 self.preview = None;

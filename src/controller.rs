@@ -8,6 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 mod edits;
+mod failover;
 mod learning;
 mod release;
 use edits::Request;
@@ -61,6 +62,7 @@ pub enum Interruption {
 pub enum Event {
     State(Box<Snapshot>),
     Interrupted(Interruption),
+    ServerChanged { automatic: bool },
     Show,
     Exit,
 }
@@ -239,6 +241,7 @@ struct Worker {
     next_network: Instant,
     next_probe: Instant,
     retries: u8,
+    failover: failover::Failover,
     next_update: SystemTime,
     update: Option<JoinHandle<Result<String>>>,
     manual_update: bool,
@@ -286,6 +289,7 @@ impl Worker {
             next_network: now,
             next_probe: now,
             retries: 0,
+            failover: Default::default(),
             next_update: due,
             update: None,
             manual_update: false,
@@ -464,6 +468,7 @@ impl Worker {
             _ => {}
         }
         self.s.node_health = Some(health);
+        self.failover.observe(&self.s.settings, health);
         let settling = std::mem::take(&mut self.settling);
         // A manual diagnostic can join a scheduled check. Run its DNS and
         // HTTPS stages only once, using the very same health result.
@@ -501,6 +506,7 @@ impl Worker {
         self.s.connectivity = None;
         self.s.diagnosing = false;
         self.s.node_health = None;
+        self.failover.reset();
         self.settling = false;
         self.probe = None;
         self.ping = None;
@@ -572,10 +578,19 @@ impl Worker {
         self.emit(Event::Show);
     }
     fn request(&mut self, epoch: u64, request: impl Into<Request>) -> bool {
-        let action = match request
-            .into()
-            .resolve(&self.s.settings, self.pending.is_some())
-        {
+        let request = request.into();
+        if matches!(
+            request.action,
+            Action::Save(_)
+                | Action::SaveAndConnect(_)
+                | Action::Restore(_)
+                | Action::Disconnect
+                | Action::Cancel
+                | Action::Confirm
+        ) {
+            self.failover.reset();
+        }
+        let action = match request.resolve(&self.s.settings, self.pending.is_some()) {
             Ok(action) => action,
             Err(error) => {
                 self.fail(error.to_string());
@@ -780,9 +795,14 @@ impl Worker {
                     self.ask(Action::Save(next), note);
                     return Ok(false);
                 }
+                let selected = next.selects_backup_from(&self.s.settings);
                 self.change(next, epoch, confirmed)?;
                 self.s.rules_save_id = self.s.rules_save_id.wrapping_add(1);
-                self.info("");
+                if selected {
+                    self.announce_server(false);
+                } else {
+                    self.info("");
+                }
             }
             Action::Repair => {
                 ensure!(self.session.is_none(), "请先断开当前会话");
@@ -945,7 +965,17 @@ impl Worker {
         self.s.recent.clear();
     }
 
-    fn change(&mut self, mut next: Settings, epoch: u64, confirmed: bool) -> Result<()> {
+    fn change(&mut self, next: Settings, epoch: u64, confirmed: bool) -> Result<()> {
+        self.commit_change(next, epoch, confirmed, false)
+    }
+
+    fn commit_change(
+        &mut self,
+        mut next: Settings,
+        epoch: u64,
+        confirmed: bool,
+        authenticated_backup: bool,
+    ) -> Result<()> {
         self.s.route_preview = None;
         let old = self.s.settings.clone();
         let running = self.session.is_some();
@@ -972,12 +1002,26 @@ impl Worker {
             && (switching
                 || old.server != next.server
                 || (old.policy == Policy::Direct && next.policy != Policy::Direct));
-        let mut tested = if check {
+        let selecting = next.selects_backup_from(&old);
+        if authenticated_backup {
+            ensure!(
+                running
+                    && !switching
+                    && selecting
+                    && self.flags.epoch.load(Ordering::Acquire) == epoch,
+                "已取消自动切换"
+            );
+        }
+        let mut tested = if check && !authenticated_backup {
             let cancel = || self.flags.epoch.load(Ordering::Acquire) != epoch;
             Some(session::preview_change(&self.dir, &next, &cancel)?)
         } else {
             None
         };
+        ensure!(
+            !selecting || self.flags.epoch.load(Ordering::Acquire) == epoch,
+            "已取消切换"
+        );
 
         let prior_proxy = if switching && old.capture == Capture::System {
             Some(platform::previous_proxy(&self.dir)?)
@@ -1025,6 +1069,16 @@ impl Worker {
                 // A previously locked archive must not revive old choices.
                 storage::forget_routes(&self.dir).context("请先清除上次的自适应分流记录")?;
             }
+            // A stop or quit can arrive while the candidate authenticates or
+            // while the active core reloads. Reuse the rollback path below.
+            ensure!(
+                !selecting || self.flags.epoch.load(Ordering::Acquire) == epoch,
+                "已取消切换"
+            );
+            ensure!(
+                !authenticated_backup || platform::same_uplink(&self.network),
+                "网络已变更"
+            );
             storage::save(&self.dir, &next)
         })();
         if let Err(e) = result {
@@ -1307,6 +1361,8 @@ impl Worker {
             self.next_stats = now;
             self.publish();
         }
+        self.advance_failover();
+        self.session.as_ref()?;
         if self.s.settings.policy != Policy::Direct
             && now >= self.next_probe
             && self.probe_live().is_err()
