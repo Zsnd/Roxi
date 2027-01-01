@@ -7,10 +7,10 @@
 <p align="center">按网站、IP 和应用选择直连或代理的 Hysteria 2 客户端</p>
 
 <p align="center">
-  <strong>v1.1.1</strong> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.1/Roxi-1.1.1-windows-x64-setup.exe">Windows 安装版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.1/Roxi-1.1.1-windows-x64.zip">Windows 便携版</a> ·
-  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.1/Roxi-1.1.1-android-arm64.apk">Android APK</a> ·
+  <strong>v1.1.2</strong> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.2/Roxi-1.1.2-windows-x64-setup.exe">Windows 安装版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.2/Roxi-1.1.2-windows-x64.zip">Windows 便携版</a> ·
+  <a href="https://github.com/Zsnd/Roxi/releases/download/v1.1.2/Roxi-1.1.2-android-arm64.apk">Android APK</a> ·
   <a href="https://github.com/Zsnd/Roxi/releases/latest">最新版本与校验文件</a>
 </p>
 
@@ -26,6 +26,7 @@
 | 远程规则 | 内置八份 [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 规则，每日检查或手动更新，校验失败保留旧版 |
 | 自适应分流（实验） | 自动评估未命中的 TCP 连接，记住直连选择，持续低速时复核 |
 | 延迟检测 | 节点 Ping 测到服务器的往返时间，出口请求测经 HY2 访问测试网站的耗时 |
+| 连接恢复 | 独立验证新连接，原连接失效且新连接认证成功时自动切换 |
 | 连接查询 | 查看活跃连接、短连接、拨号失败类别和耗时，连续相同失败合并显示 |
 | 分流预演 | 按规则运行时，输入域名即可查看候选规则及首个命中，不解析域名、不访问目标 |
 | 故障诊断 | 分阶段查看节点、DNS 和代理出口结果，预览最近的脱敏事件 |

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/component/profile/cachefile"
@@ -30,6 +31,7 @@ func proxyRouter() http.Handler {
 		r.Get("/", getProxy)
 		r.Get("/delay", getProxyDelay)
 		r.Post("/handshake", checkRoxiNode)
+		r.Post("/health", checkRoxiHealth)
 		r.Put("/ip-stack", updateRoxiDirectStack)
 		r.Post("/route-test", checkRoxiTarget)
 		r.Post("/route-step", stepRoxi)
@@ -81,6 +83,36 @@ func checkRoxiNode(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// The controller selects the configured node. Callers cannot supply a dial
+// target, credentials, TLS options or a forced reconnect flag.
+func checkRoxiHealth(w http.ResponseWriter, r *http.Request) {
+	proxy := r.Context().Value(CtxKeyProxy).(C.Proxy)
+	if proxy.Name() != "HY2" || proxy.Type() != C.Hysteria2 || r.URL.RawQuery != "" || r.ContentLength != 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	var epoch uint64
+	if id := r.Header.Get("X-Roxi-Check"); id != "" {
+		n, err := strconv.ParseUint(id, 10, 64)
+		if err != nil || n == 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		epoch = n
+	}
+	result, err := outbound.CheckRoxiHY2(ctx, proxy.Adapter(), epoch, func() bool {
+		active, ok := tunnel.RoxiProxy("HY2")
+		return ok && active == proxy
+	})
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	render.JSON(w, r, result)
+}
+
 func parseProxyName(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := getEscapeParam(r, "name")
@@ -92,8 +124,7 @@ func parseProxyName(next http.Handler) http.Handler {
 func findProxyByName(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := r.Context().Value(CtxKeyProxyName).(string)
-		proxies := tunnel.Proxies()
-		proxy, exist := proxies[name]
+		proxy, exist := tunnel.RoxiProxy(name)
 		if !exist {
 			render.Status(r, http.StatusNotFound)
 			render.JSON(w, r, ErrNotFound)

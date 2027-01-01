@@ -300,7 +300,7 @@ fn eligible(s: &Snapshot, network: &str) -> bool {
         && s.settings.policy == Policy::Rule
         && s.settings.server.is_some()
         && !s.pending_rules()
-        && !s.node_unhealthy
+        && !s.node_unhealthy()
         && !network.is_empty()
 }
 
@@ -695,9 +695,9 @@ mod tests {
         s.settings.adaptive = false;
         assert!(!eligible(&s, "net"));
         s.settings.adaptive = true;
-        s.node_unhealthy = true;
+        s.node_health = Some(NodeHealth::Failed);
         assert!(!eligible(&s, "net"));
-        s.node_unhealthy = false;
+        s.node_health = None;
         s.active_rules = Some("previous".into());
         assert!(!eligible(&s, "net"));
         s.rules_version = "previous".into();

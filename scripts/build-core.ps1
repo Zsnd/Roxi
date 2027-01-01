@@ -62,7 +62,7 @@ try {
     }
     & $go test -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel/statistic
     if ($LASTEXITCODE -ne 0) { throw 'Mihomo accounting tests failed' }
-    & $go test -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route -run '^TestRoxi'
+    & $go test -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route ./adapter/outbound -run '^TestRoxi'
     if ($LASTEXITCODE -ne 0) { throw 'Roxi routing tests failed' }
     $exe = Join-Path $work 'mihomo.exe'
     & $go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags "-X github.com/metacubex/mihomo/constant.Version=$RoxiCoreVersion -w -s -buildid=" -o $exe .

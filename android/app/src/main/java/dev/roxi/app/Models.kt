@@ -9,6 +9,7 @@ enum class Mode(val title:String){ RULE("按规则"), GLOBAL("全局代理"), DI
 enum class Status { STOPPED, STARTING, RUNNING, STOPPING }
 enum class NodeHealth(val label:String) {
     CHECKING("正在验证"), AVAILABLE("已连接"), UNREACHABLE("节点不可用"),
+    CURRENT_ONLY("已连接，新建握手失败"), CHECK_FAILED("检测失败"),
     NO_NETWORK("等待网络"), DIRECT("直连中"), UNCHECKED("未检测")
 }
 internal fun initialHealth(online:Boolean,mode:Mode)=when {
@@ -16,9 +17,12 @@ internal fun initialHealth(online:Boolean,mode:Mode)=when {
     mode==Mode.DIRECT->NodeHealth.DIRECT
     else->NodeHealth.CHECKING
 }
-internal fun NodeHealth.afterHandshake(success:Boolean)=when(this) {
-    NodeHealth.NO_NETWORK,NodeHealth.DIRECT->this
-    else->if(success)NodeHealth.AVAILABLE else NodeHealth.UNREACHABLE
+internal fun NodeHealth.afterHandshake(success:Boolean?,fresh:Boolean=true)=when {
+    this==NodeHealth.NO_NETWORK || this==NodeHealth.DIRECT->this
+    success==null->NodeHealth.CHECK_FAILED
+    !success->NodeHealth.UNREACHABLE
+    !fresh->NodeHealth.CURRENT_ONLY
+    else->NodeHealth.AVAILABLE
 }
 data class Rule(val value:String, val proxy:Boolean, val isApp:Boolean=false,val enabled:Boolean=true)
 data class AppItem(val name:String,val pkg:String)

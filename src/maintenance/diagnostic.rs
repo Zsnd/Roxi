@@ -88,8 +88,10 @@ pub fn diagnostics(state: &Snapshot) -> String {
     };
     let network = if state.recovery || state.repair_only {
         "待恢复"
-    } else if state.node_unhealthy {
+    } else if state.node_unhealthy() {
         "节点异常"
+    } else if state.node_health == Some(crate::model::NodeHealth::CurrentOnly) {
+        "当前连接可用，新建连接失败"
     } else if state.connected {
         "未报告异常"
     } else {
@@ -139,7 +141,7 @@ pub fn diagnostics(state: &Snapshot) -> String {
         });
     }
     if let Some(result) = &state.connectivity {
-        report.push_str("\r\n");
+        report.push_str("\r\n上次网络检测\r\n");
         report.push_str(&result.summary().replace('\n', "\r\n"));
     }
     if let Some((first, _)) = state.timeline.front() {

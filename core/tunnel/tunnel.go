@@ -221,6 +221,15 @@ func Proxies() map[string]C.Proxy {
 	return proxies
 }
 
+// RoxiProxy takes a snapshot of one adapter while a reload may replace the
+// map. Callers must release the lock before any network operation.
+func RoxiProxy(name string) (C.Proxy, bool) {
+	configMux.RLock()
+	defer configMux.RUnlock()
+	p, ok := proxies[name]
+	return p, ok
+}
+
 // Providers return all compatible providers
 func Providers() map[string]P.ProxyProvider {
 	return providers

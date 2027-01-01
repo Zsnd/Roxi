@@ -7,7 +7,7 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
-use crate::model::{Capture, Connection, Exit, Policy, Settings};
+use crate::model::{Capture, Connection, Exit, NodeHealth, Policy, Settings};
 use crate::traffic::{Split, Stats};
 use anyhow::{Context, Result, bail, ensure};
 use process::Managed;
@@ -31,7 +31,7 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const EXE_HASH: &str = "0623a02af7644661c0dd1f978972e837d7d5df8a321214a3f6370d2e42870186";
+const EXE_HASH: &str = "03917a8bd1841813cb6ab4a1ef32a9c3e2cbb457db1d2338a47bc0a6f1c135ab";
 const DLL_HASH: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 // Same target as v2rayN's default real connection test. Never use a URL
 // taken from an imported profile or an earlier version's settings.
@@ -41,6 +41,27 @@ const EXIT_TEST_URL: &str = "https://www.google.com/generate_204";
 pub enum ExitTestError {
     Timeout,
     Failed,
+}
+
+#[derive(serde::Deserialize)]
+struct HealthReply {
+    current: bool,
+    fresh: bool,
+    reconnected: bool,
+    fresh_ms: u64,
+}
+
+impl HealthReply {
+    fn outcome(self) -> NodeHealth {
+        match (self.current, self.fresh, self.reconnected) {
+            (true, true, false) => NodeHealth::Healthy(self.fresh_ms),
+            (true, false, false) => NodeHealth::CurrentOnly,
+            (false, true, true) => NodeHealth::Reconnected(self.fresh_ms),
+            (false, false, false) => NodeHealth::Failed,
+            // A successful test alone does not prove the active adapter switched.
+            _ => NodeHealth::Unavailable,
+        }
+    }
 }
 
 fn runtime() -> PathBuf {
@@ -300,7 +321,7 @@ impl Core {
             ensure!(self.alive(), "Mihomo 启动失败，请检查本地端口与配置");
             if self.process.owns_ports(self.port, self.ctl)? {
                 let version = self.get("/version").context("核心身份验证失败")?;
-                ensure!(version["version"] == "v1.19.36-roxi.6", "核心版本不匹配");
+                ensure!(version["version"] == "v1.19.36-roxi.7", "核心版本不匹配");
                 return Ok(());
             }
             sleep(Duration::from_millis(75));
@@ -396,6 +417,27 @@ impl Core {
         })
     }
 
+    pub fn prepare_health_check(&self) -> Result<impl FnOnce() -> NodeHealth + Send + use<>> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_CHECK: AtomicU64 = AtomicU64::new(1);
+        ensure!(self.config["proxies"][0]["name"] == "HY2", "请先添加服务器");
+        // Assign before dispatch, so a late pre-wake thread cannot supersede
+        // the check for the new network, even on the same controller.
+        let request = self
+            .request(reqwest::Method::POST, "/proxies/HY2/health")
+            .header("X-Roxi-Check", NEXT_CHECK.fetch_add(1, Ordering::Relaxed))
+            .timeout(Duration::from_secs(10));
+        Ok(move || {
+            request
+                .send()
+                .ok()
+                .filter(|response| response.status() == StatusCode::OK)
+                .and_then(|response| response.json::<HealthReply>().ok())
+                .map(HealthReply::outcome)
+                .unwrap_or_default()
+        })
+    }
+
     pub fn prepare_exit_test(&self) -> impl FnOnce() -> Result<u16, ExitTestError> + Send + use<> {
         self.exit_test_for(EXIT_TEST_URL)
     }
@@ -404,8 +446,8 @@ impl Core {
     // destination to a second resolver, and never fall back to DIRECT.
     pub fn prepare_diagnosis(
         &self,
-    ) -> Result<impl FnOnce() -> crate::model::Connectivity + Send + use<>> {
-        let auth = self.prepare_node_check()?;
+        health: NodeHealth,
+    ) -> impl FnOnce() -> crate::model::Connectivity + Send + use<> {
         let google = self.prepare_exit_test();
         let other = self.exit_test_for("https://cp.cloudflare.com/generate_204");
         let dns = self.tun.then(|| {
@@ -418,9 +460,12 @@ impl Core {
                 )
             })
         });
-        Ok(move || {
-            if auth().is_err() {
-                return Default::default();
+        move || {
+            if !health.usable() {
+                return crate::model::Connectivity {
+                    health,
+                    ..Default::default()
+                };
             }
             let dns = dns.map(|pair| {
                 pair.map(|(request, rr)| {
@@ -439,11 +484,11 @@ impl Core {
                 })
             });
             crate::model::Connectivity {
-                authenticated: true,
+                health,
                 dns,
                 https: [google().ok(), other().ok()],
             }
-        })
+        }
     }
 
     fn exit_test_for(

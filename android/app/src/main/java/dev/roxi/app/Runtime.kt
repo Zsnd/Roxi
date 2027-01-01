@@ -23,6 +23,11 @@ internal class SessionMonitor(private val traffic:TrafficStore) {
     }
 }
 
+// Called by the existing VPN sampler. Background checks never schedule an
+// alarm, run ICMP, or visit an exit test site.
+internal fun UiState.healthDue(online:Boolean,elapsed:Long)=
+    status==Status.RUNNING && probes && !testing && online && mode!=Mode.DIRECT && elapsed>=90_000
+
 // Consume the core's closed queue and account for the last interval before
 // clearing the UI. On a failed drain keep the visible history for a retry.
 internal fun clearRecent(state:MutableStateFlow<UiState>,drain:()->Unit){
@@ -84,6 +89,8 @@ class Runtime(private val app:Roxi) {
     private var adaptive:AdaptiveSession?=null
     private var link=Uplink(null,emptyList(),"offline")
     private var lastTest=0L
+    private var lastHealth=0L
+    private var healthRequest:HealthRequest?=null
     private lateinit var monitor:SessionMonitor
     private lateinit var sampler:SessionSampler
     private var panel=Cmd.Panel.BASIC
@@ -145,6 +152,13 @@ class Runtime(private val app:Roxi) {
         state.update{it.copy(adaptive=emptyList(),preview=null)}
     }
 
+    private fun cancelCheck(){
+        testEpoch++
+        autoTesting=false
+        healthRequest?.cancel()
+        healthRequest=null
+    }
+
     fun probes(enabled:Boolean){
         if(enabled==state.value.probes)return
         nextFlowEpoch()
@@ -154,8 +168,7 @@ class Runtime(private val app:Roxi) {
             if(live!=null && app.profile.mode!=Mode.DIRECT && link.network!=null)measure()
         }else{
             if(autoTesting){
-                testEpoch++
-                autoTesting=false
+                cancelCheck()
                 state.update{it.copy(testing=false,diagnosis=Diagnosis())}
             }
             state.update{it.copy(health=if(it.health==NodeHealth.CHECKING)NodeHealth.UNCHECKED else it.health)}
@@ -207,9 +220,8 @@ class Runtime(private val app:Roxi) {
                     link=next
                     // The native resolver lets in-flight requests finish on
                     // their original servers. Discard those diagnostic results.
-                    testEpoch++
                     val retry=autoTesting
-                    autoTesting=false
+                    cancelCheck()
                     state.update{it.withFreshDns()}
                     app.record(Event.DNS)
                     if(retry)measure()
@@ -270,15 +282,14 @@ class Runtime(private val app:Roxi) {
                 }
             }
         }
-        if(state.value.probes && link.network!=null && app.profile.mode!=Mode.DIRECT &&
-            SystemClock.elapsedRealtime()-lastTest>=90000 && app.visible)measure()
+        val previous=if(app.visible)lastTest else lastHealth
+        if(state.value.healthDue(link.network!=null,SystemClock.elapsedRealtime()-previous))measure()
     }
 
     private fun closeCore(reloading:Boolean=false){
         poll?.cancel(false)
         poll=null
-        testEpoch++
-        autoTesting=false
+        cancelCheck()
         closeLab()
         val active=live!=null
         live?.let{api->
@@ -307,7 +318,7 @@ class Runtime(private val app:Roxi) {
 
     fun closeTester(){
         if(tester!=null) {
-            testEpoch++
+            cancelCheck()
             tester=null
             Native.stop()
             state.update{it.copy(testing=false,diagnosis=Diagnosis())}
@@ -316,7 +327,7 @@ class Runtime(private val app:Roxi) {
 
     fun measure(manual:Boolean=false){
         val node=app.profile.node?:return
-        if(state.value.testing || (!manual && !state.value.probes))return
+        if(state.value.testing || (!manual && (!state.value.probes || app.profile.mode==Mode.DIRECT || live==null)))return
         val net=if(live!=null)link else app.uplink()
         if(net.network==null){
             state.update{it.copy(diagnosis=Diagnosis(network="无可用网络"))}
@@ -324,48 +335,62 @@ class Runtime(private val app:Roxi) {
             return
         }
         val api=live?:start(net,null).also{tester=it}
+        val request=api.healthRequest()
+        healthRequest=request
         val test=++testEpoch
         autoTesting=!manual
+        val background=!manual && !app.visible
         val testDns=manual && api===live && app.profile.mode!=Mode.DIRECT
-        lastTest=SystemClock.elapsedRealtime()
-        val started=Diagnosis(network=if(net.directIpv4Only)"直连仅 IPv4" else "可用",ping="检测中",handshake="检测中")
+        lastHealth=SystemClock.elapsedRealtime()
+        if(!background)lastTest=lastHealth
+        val started=Diagnosis(network=if(net.directIpv4Only)"直连仅 IPv4" else "可用",
+            ping=if(background)"未检测" else "检测中",session="检测中",handshake="检测中")
         state.update{it.copy(testing=true,diagnosis=started)}
-        val ping=io.submit<String>{if(test==testEpoch)runCatching{nodePing(net,node)}.getOrDefault("不可测") else "—"}
+        val ping=if(background)null else io.submit<String>{
+            if(test==testEpoch)runCatching{nodePing(net,node)}.getOrDefault("不可测") else "—"
+        }
         io.execute {
             if(test!=testEpoch)return@execute
-            val begin=SystemClock.elapsedRealtime()
-            val handshake=runCatching{api.call("proxies/HY2/handshake","POST",timeout=10500)}.isSuccess
-            val elapsed=(SystemClock.elapsedRealtime()-begin).coerceAtLeast(1)
+            val health=request.execute()
             if(test!=testEpoch)return@execute
-            val status=started.copy(handshake=if(handshake)"$elapsed ms" else "失败",
-                dns=if(!testDns)"未检测" else if(handshake)"检测中" else "跳过",
-                primary=if(handshake)"检测中" else "跳过")
-            state.update{if(test==testEpoch)it.copy(diagnosis=status) else it}
-            val dns=if(testDns && handshake)runCatching{
+            val usable=health?.usable==true
+            val status=started.copy(session=health?.session?:"检测失败",handshake=health?.handshake?:"检测失败",
+                dns=if(!testDns)"未检测" else if(usable)"检测中" else "跳过",
+                primary=if(background)"未检测" else if(usable)"检测中" else "跳过")
+            core.execute publish@{
+                if(test!=testEpoch || (api!==live && api!==tester))return@publish
+                healthRequest=null
+                if(background)autoTesting=false
+                val event=if(health==null)Event.CHECK_FAILED else health.event(state.value.health)
+                state.update{it.copy(testing=!background,diagnosis=status,
+                    health=if(api===live)it.health.afterHandshake(health?.usable,health?.fresh==true) else it.health,
+                    exitDelay=health.retainedExitDelay(it.exitDelay))}
+                if(event!=null)app.record(event)
+            }
+            if(ping==null)return@execute
+            val dns=if(testDns && usable)runCatching{
                 hasDnsAnswer(JSONObject(api.call("dns/query?name=www.google.com&type=A",timeout=6500)))
             }.getOrDefault(false) else null
             if(test!=testEpoch)return@execute
-            val primary=if(handshake)runCatching{api.exitDelay()}.getOrNull() else null
-            val backup=if(manual && handshake && primary==null && test==testEpoch)
+            val primary=if(usable)runCatching{api.exitDelay()}.getOrNull() else null
+            val backup=if(manual && usable && primary==null && test==testEpoch)
                 runCatching{api.exitDelay(backup=true)}.getOrDefault("失败") else "未检测"
-            val exit=primary?:if(!handshake)"未连接" else if(backup=="未检测")"失败" else backup
+            val exit=health.exitResult(primary,backup)
             val ms=runCatching{ping.get(3,TimeUnit.SECONDS)}.getOrDefault("不可测")
             core.execute{
                 if(test==testEpoch && (api===live||api===tester)){
                     autoTesting=false
                     if(api===tester)closeTester()
                     val result=status.copy(ping=ms,dns=when(dns){true->"通过";false->"失败";null->status.dns},
-                        primary=primary?:if(handshake)"失败" else "跳过",backup=backup)
-                    state.update{it.copy(latency=ms,exitDelay=exit,testing=false,diagnosis=result,
-                        health=if(api===live)it.health.afterHandshake(handshake) else it.health)}
+                        primary=primary?:if(usable)"失败" else "跳过",backup=backup)
+                    state.update{it.copy(latency=ms,exitDelay=exit,testing=false,diagnosis=result)}
                     if(dns==false)app.record(Event.DNS_TEST_FAILED)
-                    app.record(when {
-                        !handshake->Event.HANDSHAKE_FAILED
+                    if(usable)app.record(when {
                         primary!=null->Event.TEST_OK
                         exit=="失败"->Event.EXIT_FAILED
                         else->Event.BACKUP
                     })
-                    if(!handshake && api!==live)app.error("节点连接失败，请检查网络或配置")
+                    if(api!==live)health.testError()?.let(app::error)
                 }
             }
         }

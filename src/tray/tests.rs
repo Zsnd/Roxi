@@ -84,7 +84,7 @@ fn tray_tracks_confirmation_cancellation_and_active_policy() {
     state.error = true;
     assert!(Display::for_state(&state).summary.starts_with("已连接"));
     state.error = false;
-    state.node_unhealthy = true;
+    state.node_health = Some(crate::model::NodeHealth::Failed);
     assert!(Display::for_state(&state).summary.contains("节点异常"));
 }
 

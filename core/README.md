@@ -1,7 +1,7 @@
 # Mihomo for Roxi
 
 Roxi uses a modified build of [MetaCubeX/mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36).
-The changes in `v1.19.36-roxi.6` are dated 2027-01-01. The upstream [license](LICENSE) applies.
+The changes in `v1.19.36-roxi.7` are dated 2027-01-01. The upstream [license](LICENSE) applies.
 
 ## Changes
 
@@ -32,7 +32,16 @@ The changes in `v1.19.36-roxi.6` are dated 2027-01-01. The upstream [license](LI
 - `hub/route/proxies.go` adds the authenticated local endpoint
   `POST /proxies/HY2/handshake`. It opens and closes a stream on the authenticated
   Hysteria 2 session without sending a request or a target address. It may reuse
-  an existing session.
+  an existing session. Startup checks still use this endpoint.
+- `POST /proxies/HY2/health` runs an independent HY2 authentication on both
+  platforms. `adapter/outbound/hysteria2.go` delegates TCP and UDP session
+  selection to `roxi_hy2.go`. A FIN on an empty stream solicits a response on
+  the original path. The check waits up to four seconds for a peer FIN or
+  RESET_STREAM on that specific stream. Unrelated inbound traffic cannot
+  mask a broken uplink. New authentication has up to seven seconds. The
+  candidate uses the same dialer and trust settings. It takes over only
+  when the old path is silent or closed and the check is still current.
+  Healthy sessions stay in use. No application data is replayed.
 - `tunnel/roxi_adaptive.go` limits automatic learning to eligible TCP connections
   that reach the final `MATCH,HY2` in rule mode. User rules and remote lists take
   priority. HTTPS can use independent TLS probes. HTTP and IP literals rely on
@@ -72,10 +81,10 @@ $env:GOTOOLCHAIN='local'
 $env:GOWORK='off'
 $env:GOMAXPROCS='3'
 go test -tags with_gvisor -trimpath -mod=readonly ./tunnel/statistic
-go test -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route -run '^TestRoxi'
+go test -tags with_gvisor -trimpath -mod=readonly ./tunnel ./hub/route ./adapter/outbound -run '^TestRoxi'
 $env:ROXI_DOWNLOAD_TEST='1'
 go test -v -count=1 -tags with_gvisor -trimpath -mod=readonly ./tunnel -run '^TestRoxiDownload$'
-go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.6 -w -s -buildid=' -o mihomo.exe .
+go build -tags with_gvisor -mod=readonly -buildvcs=false -trimpath -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.36-roxi.7 -w -s -buildid=' -o mihomo.exe .
 ```
 
 For a new revision, recheck the Hysteria 2 lazy first-write contract and rerun

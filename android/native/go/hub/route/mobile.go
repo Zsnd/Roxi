@@ -47,6 +47,7 @@ func MobileController(secret string) *http.Server {
 		r.Get("/", getProxy)
 		r.Get("/delay", getProxyDelay)
 		r.Post("/handshake", checkRoxiNode)
+		r.Post("/health", checkRoxiHealth)
 		r.Post("/route-test", checkRoxiTarget)
 		r.Post("/rule-preview", previewRoxiDomain)
 		r.Put("/route-choices", updateRoxiChoices)

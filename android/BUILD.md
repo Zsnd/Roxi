@@ -1,6 +1,6 @@
-# Roxi Android 1.1.1 构建说明
+# Roxi Android 1.1.2 构建说明
 
-当前目标为 Android 10 及以上的 ARM64 手机。应用 ID 为 `dev.roxi.app`，对外版本号由 [根目录 Cargo.toml](../Cargo.toml) 的应用版本提供，1.1.1 的 `versionCode` 为 `10101`。应用通过 Android 的 `VpnService` 接管流量。
+当前目标为 Android 10 及以上的 ARM64 手机。应用 ID 为 `dev.roxi.app`，对外版本号由 [根目录 Cargo.toml](../Cargo.toml) 的应用版本提供，1.1.2 的 `versionCode` 为 `10102`。应用通过 Android 的 `VpnService` 接管流量。
 
 [Gradle](app/build.gradle) 生成不可调试的未签名 release 包。正式 APK 在 Gradle 外使用专用发布密钥签名，构建脚本核对唯一签名者的 [SHA-256 证书指纹](release-cert.sha256)。开发密钥仅供 debug 构建使用。
 
@@ -19,7 +19,7 @@
 
 ## 生成 APK
 
-后台采样和分流使用同一个 Go 原生库的 `pollStats`、`drainClosed` 和 `adaptiveStep`。从 1.1.0 发布版更新源码后请完整重编，`-SkipNative` 会拒绝缺少这些入口的旧库。正式 APK 的预检和真机覆盖升级见[验收说明](../docs/project/UPGRADE_TESTS.md)。
+后台采样和分流使用同一个 Go 原生库的 `pollStats`、`drainClosed` 和 `adaptiveStep`。独立 HY2 连接检查还依赖内核的本地 `/proxies/HY2/health` 接口。更新内核后请完整重编，`-SkipNative` 会核对内核版本和这些 JNI 入口。正式 APK 的预检和真机覆盖升级见[验收说明](../docs/project/UPGRADE_TESTS.md)。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\package-android.ps1 -Unsigned
@@ -32,12 +32,12 @@ pwsh -NoProfile -File .\scripts\package-android.ps1 -Unsigned
 1. 校验八份内置 MRS 规则。优先使用 Android 资源或已有的 `runtime` 快照，缺少时从固定提交下载并比对 SHA-256。生成 `assets/rules` 和 `assets/licenses`，不改动 Windows 客户端和代理设置。
 2. 调用 [build-android-core.ps1](../scripts/build-android-core.ps1) 运行 Go 分流、采样和 Android 接口测试，编译 `android/app/src/main/jniLibs/arm64-v8a/libroxi.so`。Gradle 排除旧版的 `libroxi_adaptive.so`，签名后再次检查。
 3. 运行 `:app:testDebugUnitTest` 和 `:app:assembleRelease`。Gradle 的原始输出位于 `android/app/build/outputs/apk/release/app-release-unsigned.apk`。
-4. 正式构建先核对 ZIP 对齐，再用 apksigner 签名。使用 SDK 的 apksigner、aapt2、zipalign 及 NDK 的 llvm-readelf 验证签名、包名、版本、不可调试标志、ZIP 对齐、资源内容和 APK 内各库的 ARM64 架构及 16 KiB 页兼容性。验证通过后复制至 `dist/Roxi-1.1.1-android-arm64.apk`，同时生成 `dist/Roxi-1.1.1-android-arm64.apk.sha256`。
+4. 正式构建先核对 ZIP 对齐，再用 apksigner 签名。使用 SDK 的 apksigner、aapt2、zipalign 及 NDK 的 llvm-readelf 验证签名、包名、版本、不可调试标志、ZIP 对齐、资源内容和 APK 内各库的 ARM64 架构及 16 KiB 页兼容性。验证通过后复制至 `dist/Roxi-1.1.2-android-arm64.apk`，同时生成 `dist/Roxi-1.1.2-android-arm64.apk.sha256`。
 
 脚本不会安装 APK 或操作手机。可以用以下命令复核交付文件。
 
 ```powershell
-$apk = '.\dist\Roxi-1.1.1-android-arm64.apk'
+$apk = '.\dist\Roxi-1.1.2-android-arm64.apk'
 $expected = (Get-Content -LiteralPath "$apk.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) {
     throw 'APK SHA-256 mismatch'
@@ -63,7 +63,7 @@ pwsh -NoProfile -File .\scripts\build-android-core.ps1
 
 ## 依赖、来源与许可
 
-- **网络内核**使用 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36)。构建脚本先应用 [core](../core/) 中的改动，再叠加 [android/native/go](native/go/) 的 VpnService、JNI 和本地控制接口，编译版本标记为 `v1.19.36-roxi.6`。使用 `with_gvisor,cmfa` 构建标签和上游 Go 模块锁定信息。许可见 [core/LICENSE](../core/LICENSE)。
+- **网络内核**使用 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36)。构建脚本先应用 [core](../core/) 中的改动，再叠加 [android/native/go](native/go/) 的 VpnService、JNI 和本地控制接口，编译版本标记为 `v1.19.36-roxi.7`。使用 `with_gvisor,cmfa` 构建标签和上游 Go 模块锁定信息。许可见 [core/LICENSE](../core/LICENSE)。
 - **内置规则**取自 [meta-rules-dat 固定快照](https://github.com/MetaCubeX/meta-rules-dat/tree/8b7549438a0fcd7d7c925b1d7fc0351402774eb6)，包含 Google、国内域名、微软国内、苹果国内、GFW、OpenAI、GitHub 和中国 IP。对应的[上游许可](https://github.com/MetaCubeX/meta-rules-dat/blob/1c2632157e3aa3e80c66d0ac74a9bc620a61e18d/LICENSE)和 Mihomo 许可都是 GPL v3 文本，SHA-256 一致。脚本校验文本后分别写入 APK 的 `assets/licenses/Mihomo-LICENSE.txt` 和 `Rules-LICENSE.txt`，并写入 `SOURCES.txt` 标明版本及来源。
 - **自适应分流**由 [Go 分流引擎](../core/tunnel/roxi_step.go) 处理。Android 经 [JNI](native/go/cmd/roxi/) 调用，应用负责网络范围、加密记录与会话生命周期。
 - **Android 应用**使用 AndroidX Activity、Compose、Material 3 和 SnakeYAML。JUnit 与 org.json 用于主机测试。直接依赖版本见 [app/build.gradle](app/build.gradle)，进入 `android` 后可运行 `.\gradlew.bat :app:dependencies --configuration releaseRuntimeClasspath` 查看运行时依赖树。

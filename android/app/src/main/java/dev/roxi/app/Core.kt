@@ -48,15 +48,24 @@ internal fun digest(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toBy
 class LocalApi {
     val port=ServerSocket(0,1,InetAddress.getByName("127.0.0.1")).use { it.localPort }
     val token=UUID.randomUUID().toString()
-    fun call(path:String,method:String="GET",body:String?=null,timeout:Int=1900):String {
+    private fun connection(path:String,method:String,timeout:Int):HttpURLConnection {
         val c=URL("http://127.0.0.1:$port/$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        c.instanceFollowRedirects=false
+        c.useCaches=false
+        c.connectTimeout=1200
+        c.readTimeout=timeout
+        c.requestMethod=method
+        c.setRequestProperty("Authorization","Bearer $token")
+        return c
+    }
+    private val checkId=java.util.concurrent.atomic.AtomicLong()
+    internal fun healthRequest()=HealthRequest(connection("proxies/HY2/health","POST",10500).apply {
+        setRequestProperty("X-Roxi-Check",checkId.incrementAndGet().toString())
+    })
+
+    fun call(path:String,method:String="GET",body:String?=null,timeout:Int=1900):String {
+        val c=connection(path,method,timeout)
         try {
-            c.instanceFollowRedirects=false
-            c.useCaches=false
-            c.connectTimeout=1200
-            c.readTimeout=timeout
-            c.requestMethod=method
-            c.setRequestProperty("Authorization","Bearer $token")
             if(body!=null){
                 c.setRequestProperty("Content-Type","application/json")
                 c.doOutput=true
@@ -76,6 +85,21 @@ class LocalApi {
         check(alive&&value in 1..65535)
         return "$value ms"
     }
+}
+
+// Cancel the controller request as well as ignoring its stale UI result.
+// This lets the core abandon a pending session switch on probe opt-out.
+internal class HealthRequest(private val connection:HttpURLConnection) {
+    @Volatile private var cancelled=false
+    fun cancel(){
+        cancelled=true
+        connection.disconnect()
+    }
+    fun execute():Hy2Health?=try {
+        if(cancelled || connection.responseCode!=200)null
+        else Hy2Health(JSONObject(connection.inputStream.limited(4096).decodeToString())).takeUnless{cancelled}
+    }catch(_:Exception){null}
+    finally{connection.disconnect()}
 }
 
 // Finish publication and probe dispatch before asking the engine for another step.

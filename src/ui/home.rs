@@ -78,7 +78,13 @@ impl UiState {
         let heading = match (state.connecting, state.connected, configured) {
             (true, _, _) if state.cancelling => "正在取消",
             (true, _, _) => "正在连接",
-            (_, true, _) if state.node_unhealthy => "节点异常，将重试",
+            (_, true, _) if state.node_unhealthy() => "节点异常，将重试",
+            (_, true, _) if state.node_health == Some(NodeHealth::CurrentOnly) => {
+                "已连接，新建失败"
+            }
+            (_, true, _) if matches!(state.node_health, Some(NodeHealth::Reconnected(_))) => {
+                "已自动重连"
+            }
             (_, true, _) => "已连接",
             _ if state.recovery => "需要恢复网络",
             (_, _, false) => "添加你的服务器",
