@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{
-    Capture, Connection, Exit, Policy, Rule, RuleKind, Server, Snapshot, UpdateIssue,
+    Capture, Connection, Exit, NodeHealth, Policy, Rule, RuleKind, Server, Snapshot, UpdateIssue,
 };
 
 fn fixture() -> Settings {
@@ -61,7 +61,7 @@ fn diagnostics_export_only_allowlisted_fields_and_match_preview() -> Result<()> 
     assert_eq!(state.timeline.len(), 32);
     assert_eq!(state.timeline[0].1, "网络已变化");
     state.connectivity = Some(crate::model::Connectivity {
-        authenticated: true,
+        health: NodeHealth::Reconnected(123),
         dns: Some([Some(1), None]),
         https: [None, Some(29)],
     });
@@ -77,6 +77,7 @@ fn diagnostics_export_only_allowlisted_fields_and_match_preview() -> Result<()> 
         "8b754943",
         "加载失败",
         "+0 秒　网络已变化",
+        "新建连接认证通过 123 ms，已自动重连",
         "A 1 条 · AAAA 查询失败",
         "Google 未通过 · Cloudflare 29 ms",
     ] {
@@ -228,7 +229,7 @@ fn classifies_recovery_and_network_status_without_claiming_probe_success() {
     let mut s = Snapshot {
         last_repair: Some(true),
         recovery: true,
-        node_unhealthy: true,
+        node_health: Some(NodeHealth::Failed),
         traffic_read_only: true,
         error: true,
         message: "TUN 网卡不存在 PrivateUser".into(),
@@ -240,6 +241,6 @@ fn classifies_recovery_and_network_status_without_claiming_probe_success() {
     assert!(!report.contains("PrivateUser"));
     s.recovery = false;
     assert!(diagnostics(&s).contains("节点异常"));
-    s.node_unhealthy = false;
+    s.node_health = None;
     assert!(diagnostics(&s).contains("未检测"));
 }

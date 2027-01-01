@@ -242,7 +242,7 @@ struct Worker {
     next_update: SystemTime,
     update: Option<JoinHandle<Result<String>>>,
     manual_update: bool,
-    probe: Option<JoinHandle<Result<()>>>,
+    probe: Option<JoinHandle<NodeHealth>>,
     ping: Option<JoinHandle<String>>,
     exit_test: Option<JoinHandle<Result<u16, engine::ExitTestError>>>,
     diagnosis: Option<JoinHandle<Connectivity>>,
@@ -319,7 +319,10 @@ impl Worker {
                 .as_ref()
                 .and_then(|session| session.core.active_rules()),
         );
-        self.s.testing = self.ping.is_some() || self.exit_test.is_some();
+        self.s.testing = self.ping.is_some()
+            || self.exit_test.is_some()
+            || self.probe.is_some()
+            || self.s.diagnosing;
         self.s.recovery = !self.s.connected && platform::recovery_pending(&self.dir);
         self.emit(Event::State(Box::new(self.s.clone())));
     }
@@ -413,10 +416,16 @@ impl Worker {
         }
     }
 
+    fn can_start_probe(&self) -> bool {
+        // A discarded diagnosis still guards DNS reloads while its requests
+        // drain, but its HY2 stage finished before those requests started.
+        self.probe.is_none() && !self.s.diagnosing
+    }
+
     fn probe_live(&mut self) -> Result<()> {
-        if self.probe.is_none() {
+        if self.can_start_probe() {
             let core = &self.session.as_ref().context("当前未连接")?.core;
-            let probe = core.prepare_node_check()?;
+            let probe = core.prepare_health_check()?;
             self.probe = Some(thread::spawn(probe));
             self.start_ping();
             self.publish();
@@ -437,24 +446,44 @@ impl Worker {
         self.publish();
     }
 
-    fn finish_probe(&mut self, now: Instant, connected: bool) {
-        if connected == self.s.node_unhealthy {
-            self.s.record(if connected {
-                "HY2 认证恢复"
-            } else {
-                "HY2 认证未通过"
-            });
+    fn finish_probe(&mut self, now: Instant, health: NodeHealth) {
+        if self.s.settings.policy == Policy::Direct {
+            return;
         }
+        match health {
+            NodeHealth::Reconnected(_) => self.s.record("HY2 原连接失效，已自动重连"),
+            NodeHealth::CurrentOnly if self.s.node_health != Some(health) => {
+                self.s.record("HY2 新建连接失败，保留当前连接");
+            }
+            NodeHealth::Healthy(_) if self.s.node_health == Some(NodeHealth::CurrentOnly) => {
+                self.s.record("HY2 新建连接恢复");
+            }
+            NodeHealth::Unavailable => self.s.record("无法读取 HY2 检测结果"),
+            NodeHealth::Failed => self.s.record("HY2 当前和新建连接均失败"),
+            _ if self.s.node_unhealthy() => self.s.record("HY2 认证恢复"),
+            _ => {}
+        }
+        self.s.node_health = Some(health);
         let settling = std::mem::take(&mut self.settling);
-        self.s.node_unhealthy = !connected && self.s.settings.policy != Policy::Direct;
-        if connected {
+        // A manual diagnostic can join a scheduled check. Run its DNS and
+        // HTTPS stages only once, using the very same health result.
+        if self.s.diagnosing
+            && let Some(session) = &self.session
+        {
+            // Do not display a measurement from before a possible handoff.
+            self.exit_test = None;
+            self.s.exit_delay.clear();
+            self.diagnosis = Some(thread::spawn(session.core.prepare_diagnosis(health)));
+        } else if health.usable() {
             self.start_exit_test();
+        }
+        if health.usable() {
             self.retries = 0;
             // A pooled QUIC stream may still open immediately after wake.
             // Confirm again after the network has settled, without dropping
             // established downloads or re-applying system proxy settings.
             self.next_probe = now + SECOND * if settling { 10 } else { 90 };
-        } else if self.s.settings.policy != Policy::Direct {
+        } else {
             self.exit_test = None;
             self.s.exit_delay.clear();
             let wait = [4, 12, 30]
@@ -471,6 +500,7 @@ impl Worker {
         // finishes. A network event can arrive while the core remains alive.
         self.s.connectivity = None;
         self.s.diagnosing = false;
+        self.s.node_health = None;
         self.settling = false;
         self.probe = None;
         self.ping = None;
@@ -514,7 +544,6 @@ impl Worker {
             if result.is_ok() || !session.core.alive() {
                 self.session = None;
                 self.diagnosis = None;
-                self.s.node_unhealthy = false;
                 self.tracker = Tracker::default();
                 self.s.traffic.stop_rates();
                 self.s.recent.clear();
@@ -721,17 +750,20 @@ impl Worker {
             }
             Action::MeasureLatency => {
                 ensure!(self.s.settings.server.is_some(), "请先保存服务器");
-                self.start_ping();
-                self.start_exit_test();
+                if self.session.is_none() || self.s.settings.policy == Policy::Direct {
+                    self.start_ping();
+                } else {
+                    self.probe_live()?;
+                }
             }
             Action::Diagnose => {
                 ensure!(
                     self.s.settings.policy != Policy::Direct,
                     "全部直连模式下不测试代理"
                 );
-                let session = self.session.as_ref().context("请先连接代理")?;
+                ensure!(self.session.is_some(), "请先连接代理");
                 if self.diagnosis.is_none() {
-                    self.diagnosis = Some(thread::spawn(session.core.prepare_diagnosis()?));
+                    self.probe_live()?;
                     self.s.diagnosing = true;
                     self.s.connectivity = None;
                 } else if !self.s.diagnosing {
@@ -894,7 +926,7 @@ impl Worker {
 
     fn reset_stats(&mut self) {
         let now = Instant::now();
-        self.s.node_unhealthy = false;
+        self.s.node_health = None;
         self.last_sample = now;
         self.next_stats = now;
         // A trial core may have started on a different uplink. Reconcile
@@ -1036,7 +1068,6 @@ impl Worker {
             next.server != old.server || switching || (running && next.policy == Policy::Direct);
         self.s.settings = next;
         if invalidate {
-            self.s.node_unhealthy = false;
             self.clear_probes();
         }
         if check {
@@ -1178,6 +1209,12 @@ impl Worker {
         if self.diagnosis.as_ref().is_some_and(JoinHandle::is_finished) {
             let result = self.diagnosis.take().and_then(|j| j.join().ok());
             if self.s.diagnosing {
+                if let Some(report) = result
+                    && report.health.usable()
+                {
+                    self.s.exit_delay =
+                        exit_label(report.https[0].ok_or(engine::ExitTestError::Failed));
+                }
                 self.s.connectivity = result;
                 self.s.record("完成分阶段网络检测");
             }
@@ -1265,17 +1302,16 @@ impl Worker {
             }
         }
         if self.probe.as_ref().is_some_and(JoinHandle::is_finished) {
-            let result = self.probe.take().unwrap().join();
-            self.finish_probe(now, matches!(result, Ok(Ok(()))));
+            let result = self.probe.take().unwrap().join().unwrap_or_default();
+            self.finish_probe(now, result);
             self.next_stats = now;
             self.publish();
         }
         if self.s.settings.policy != Policy::Direct
             && now >= self.next_probe
-            && self.probe.is_none()
             && self.probe_live().is_err()
         {
-            self.finish_probe(now, false);
+            self.finish_probe(now, NodeHealth::Unavailable);
             self.publish();
         }
         if now >= self.next_stats {
@@ -1292,7 +1328,7 @@ impl Worker {
         // In-place reconfiguration reuses the controller and its token.
         // Never let a pending DNS probe use a newly selected system resolver.
         ensure!(
-            self.diagnosis.as_ref().is_none_or(JoinHandle::is_finished),
+            !self.s.diagnosing && self.diagnosis.as_ref().is_none_or(JoinHandle::is_finished),
             "请等待网络检测结束后再切换节点或分流模式，也可以先停止代理"
         );
         Ok(())

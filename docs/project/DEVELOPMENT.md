@@ -93,8 +93,8 @@ pwsh -NoProfile -File scripts/test-core-source.ps1
 
 ```powershell
 cargo test -p roxi --release --locked fifty_clean_restarts -- --ignored --nocapture
-pwsh -NoProfile -File scripts/test-installer.ps1 -Setup .\dist\Roxi-1.1.1-windows-x64-setup.exe
-pwsh -NoProfile -File scripts/test-stability.ps1 -Exe .\dist\Roxi-1.1.1-windows-x64\Roxi.exe -Seconds 28800
+pwsh -NoProfile -File scripts/test-installer.ps1 -Setup .\dist\Roxi-1.1.2-windows-x64-setup.exe
+pwsh -NoProfile -File scripts/test-stability.ps1 -Exe .\dist\Roxi-1.1.2-windows-x64\Roxi.exe -Seconds 28800
 ```
 
 启停测试逐次确认核心进程和两个 TCP 监听端口已释放。耐久测试使用临时配置，仅启用本机监听和桌面统计采样，默认每分钟在 `.tools/soak-*/` 写入 `samples.csv` 和 `status.json`。检查报告中的程序及核心哈希、总时长、内存趋势、句柄、退出码、代理状态和端口回收。此测试不会接管系统网络。干净系统安装、升级回退和运行中卸载保护应在隔离的 Windows 系统复核。

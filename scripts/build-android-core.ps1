@@ -71,7 +71,7 @@ try {
                 !(Test-Path -LiteralPath "$env:ROXI_TEST_RULES/google.mrs")) {
                 $env:ROXI_TEST_RULES = Join-Path $root 'runtime'
             }
-            & $go test @options -count=1 -run '^TestRoxi' ./tunnel ./tunnel/statistic
+            & $go test @options -count=1 -run '^TestRoxi' ./tunnel ./tunnel/statistic ./adapter/outbound
             if ($LASTEXITCODE -ne 0) { throw 'Shared routing tests failed' }
             & $go test @options -count=1 ./cmd/roxi
             if ($LASTEXITCODE -ne 0) { throw 'Embedded engine tests failed' }

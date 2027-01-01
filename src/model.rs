@@ -194,7 +194,7 @@ pub struct Snapshot {
     pub busy: bool,
     pub connecting: bool,
     pub cancelling: bool,
-    pub node_unhealthy: bool,
+    pub node_health: Option<NodeHealth>,
     pub message: String,
     pub error: bool,
     pub confirmation: Option<Confirmation>,
@@ -220,17 +220,49 @@ pub struct Snapshot {
     pub update_feedback: Option<(std::time::Instant, &'static str)>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NodeHealth {
+    #[default]
+    Unavailable,
+    Failed,
+    CurrentOnly,
+    Healthy(u64),
+    Reconnected(u64),
+}
+
+impl NodeHealth {
+    pub fn usable(self) -> bool {
+        matches!(
+            self,
+            Self::CurrentOnly | Self::Healthy(_) | Self::Reconnected(_)
+        )
+    }
+
+    pub fn summary(self) -> String {
+        match self {
+            Self::Unavailable => "无法读取 HY2 检测结果，请检查代理核心。".into(),
+            Self::Failed => "HY2 当前连接和新建连接均失败，请检查 UDP 网络、节点或证书。".into(),
+            Self::CurrentOnly => "HY2 当前连接可用，新建连接失败，已保留当前连接。".into(),
+            Self::Healthy(ms) => format!("HY2 当前连接可用 · 新建连接认证通过 {ms} ms"),
+            Self::Reconnected(ms) => {
+                format!("HY2 原连接失效 · 新建连接认证通过 {ms} ms，已自动重连")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Connectivity {
-    pub authenticated: bool,
+    pub health: NodeHealth,
     pub dns: Option<[Option<usize>; 2]>,
     pub https: [Option<u16>; 2],
 }
 
 impl Connectivity {
     pub fn summary(&self) -> String {
-        if !self.authenticated {
-            return "HY2 认证未通过，检查 UDP 网络、节点或证书。未继续测试出口。".into();
+        let health = self.health.summary();
+        if !self.health.usable() {
+            return format!("{health}未继续测试出口。");
         }
         let count = |n: Option<usize>| n.map_or_else(|| "查询失败".into(), |n| format!("{n} 条"));
         let dns = self.dns.map_or_else(
@@ -239,7 +271,7 @@ impl Connectivity {
         );
         let label = |ms: Option<u16>| ms.map_or_else(|| "未通过".into(), |n| format!("{n} ms"));
         format!(
-            "HY2 认证通过 · UDP 隧道可用\n{dns}\n出口 HTTPS · Google {} · Cloudflare {}",
+            "{health}\n{dns}\n出口 HTTPS · Google {} · Cloudflare {}",
             label(self.https[0]),
             label(self.https[1])
         )
@@ -247,6 +279,10 @@ impl Connectivity {
 }
 
 impl Snapshot {
+    pub fn node_unhealthy(&self) -> bool {
+        self.node_health.is_some_and(|health| !health.usable())
+    }
+
     pub fn record(&mut self, event: &'static str) {
         if self
             .timeline

@@ -214,6 +214,12 @@ foreach ($lib in $native) {
                 throw "Stale $lib (missing $method). Run without -SkipNative to rebuild."
             }
         }
+        # Controller routes do not change JNI symbols. Reject pre-health
+        # libraries even when all previously required exports are present.
+        # Go's -X value ends with NUL. Match the terminator so .70 cannot satisfy .7.
+        if (![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($library)).Contains($RoxiCoreVersion + [char]0)) {
+            throw "Stale $lib (expected $RoxiCoreVersion). Run without -SkipNative to rebuild."
+        }
     }
 }
 

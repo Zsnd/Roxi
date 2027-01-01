@@ -120,7 +120,7 @@ impl Display {
         } else if s.connecting {
             "正在连接"
         } else if s.connected {
-            if s.node_unhealthy {
+            if s.node_unhealthy() {
                 "节点异常，将重试"
             } else {
                 "已连接"

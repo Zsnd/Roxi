@@ -606,11 +606,12 @@ impl UiState {
                         send(Action::Diagnose);
                     }
                 });
-                ui.text("通过 HY2 检查 Google 和 Cloudflare。虚拟网卡模式同时检查内核 DNS。")
+                ui.text("分别检查当前连接和新建连接，再通过 HY2 访问 Google 和 Cloudflare。虚拟网卡模式同时检查内核 DNS。")
                     .w_fill()
                     .text_sm()
                     .muted();
                 if let Some(report) = &state.connectivity {
+                    ui.text("上次检测结果").text_sm().muted();
                     for line in report.summary().lines() {
                         ui.text(line).text_sm().w_fill();
                     }

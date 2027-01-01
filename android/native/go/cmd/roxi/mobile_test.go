@@ -287,7 +287,9 @@ func TestEmbeddedLifetime(t *testing.T) {
 			{"GET", "/proxies/HY2/route-observations", true, 200}, {"GET", "/restart", true, 404}, {"GET", "/storage", true, 404},
 			{"GET", "/proxies/DIRECT", true, 404}, {"GET", "/proxies/HY2/delay", true, 400},
 			{"PUT", "/proxies/HY2/route-choices", true, 400}, {"POST", "/proxies/HY2/route-test", true, 400},
-			{"POST", "/proxies/HY2/handshake", false, 401},
+			{"POST", "/proxies/HY2/handshake", false, 401}, {"POST", "/proxies/HY2/health", false, 401},
+			{"POST", "/proxies/DIRECT/health", true, 404}, {"GET", "/proxies/HY2/health", true, 405},
+			{"POST", "/proxies/HY2/health?force=true", true, 400},
 			{"PUT", "/configs", true, 405},
 		} {
 			req, _ := http.NewRequest(row.method, "http://"+addr+row.path, nil)

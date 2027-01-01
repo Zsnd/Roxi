@@ -631,6 +631,25 @@ fn saved_server_can_be_started_and_stopped_from_home() {
 }
 
 #[test]
+fn home_distinguishes_session_recovery_from_new_connection_failure() {
+    let mut window = Window::new(themes().1, 530., 500.);
+    window.host.snapshot.settings.server = Some(parse_link("hy2://test@example.org").unwrap());
+    window.host.snapshot.connected = true;
+    window.host.snapshot.exit_delay = "出口请求  123 ms  ·  Google".into();
+    for (health, title) in [
+        (NodeHealth::CurrentOnly, "已连接，新建失败"),
+        (NodeHealth::Reconnected(124), "已自动重连"),
+        (NodeHealth::Healthy(125), "已连接"),
+        (NodeHealth::Failed, "节点异常，将重试"),
+    ] {
+        window.host.snapshot.node_health = Some(health);
+        window.draw();
+        assert!(ui_texts(&window).contains(&title.to_string()));
+        window.controls_fit(&["停止", "测延迟"]);
+    }
+}
+
+#[test]
 fn traffic_period_defaults_to_persisted_totals_and_keeps_live_speed() {
     let mut w = Window::new(themes().0, 530., 640.);
     let s = &mut w.host.snapshot;

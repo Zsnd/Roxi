@@ -223,6 +223,52 @@ fn website_failures_are_separate_from_node_health() {
 }
 
 #[test]
+fn independent_health_preserves_working_sessions_and_reports_recovery() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (tx, _) = mpsc::channel();
+    let mut w = Worker::new(
+        dir.path().to_owned(),
+        Snapshot::default(),
+        cpui::Waker::new(|| {}),
+        tx,
+        Default::default(),
+    );
+    let now = Instant::now();
+    w.finish_probe(now, NodeHealth::CurrentOnly);
+    assert!(!w.s.node_unhealthy() && !w.s.error && w.retries == 0);
+    assert_eq!(w.next_probe, now + SECOND * 90);
+    let result = Connectivity {
+        health: NodeHealth::CurrentOnly,
+        https: [Some(82), Some(44)],
+        ..Default::default()
+    };
+    w.s.diagnosing = true;
+    w.diagnosis = Some(thread::spawn(move || result));
+    let deadline = Instant::now() + SECOND;
+    while w.diagnosis.is_some() && Instant::now() < deadline {
+        thread::yield_now();
+        w.tick(false);
+    }
+    let summary = w.s.connectivity.unwrap().summary();
+    assert!(summary.contains("新建连接失败") && summary.contains("Google 82 ms"));
+    assert_eq!(w.s.node_health, Some(NodeHealth::CurrentOnly));
+    assert!(w.s.exit_delay.contains("82 ms"));
+    w.finish_probe(now, NodeHealth::Healthy(130));
+    assert!(w.s.timeline.back().unwrap().1.contains("新建连接恢复"));
+    w.finish_probe(now, NodeHealth::Failed);
+    assert!(w.s.node_unhealthy() && w.retries == 1);
+    w.finish_probe(now, NodeHealth::Reconnected(208));
+    assert!(!w.s.node_unhealthy() && w.retries == 0);
+    assert!(w.s.timeline.back().unwrap().1.contains("已自动重连"));
+    w.network_changed(now, "another network".into());
+    assert!(w.s.node_health.is_none() && w.s.connectivity.is_none());
+    w.s.settings.policy = Policy::Direct;
+    w.finish_probe(now, NodeHealth::Failed);
+    assert!(w.s.node_health.is_none() && w.retries == 0);
+    Ok(())
+}
+
+#[test]
 fn successful_check_after_network_change_clears_only_the_probe_error() {
     let dir = tempfile::tempdir().unwrap();
     let (tx, _) = mpsc::channel();
@@ -234,19 +280,19 @@ fn successful_check_after_network_change_clears_only_the_probe_error() {
         Default::default(),
     );
     let now = Instant::now();
-    w.finish_probe(now, false);
-    assert!(w.s.node_unhealthy && !w.s.error && w.next_probe == now + SECOND * 4);
+    w.finish_probe(now, NodeHealth::Failed);
+    assert!(w.s.node_unhealthy() && !w.s.error && w.next_probe == now + SECOND * 4);
     w.info("设置已保存");
-    assert!(w.s.node_unhealthy && !w.s.error);
+    assert!(w.s.node_unhealthy() && !w.s.error);
     w.retries = 0;
-    w.finish_probe(now, true);
-    assert!(!w.s.node_unhealthy && w.next_probe == now + SECOND * 90);
+    w.finish_probe(now, NodeHealth::Healthy(2));
+    assert!(!w.s.node_unhealthy() && w.next_probe == now + SECOND * 90);
     assert_eq!(w.s.message, "设置已保存");
     w.fail("暂时无法读取核心统计");
-    w.finish_probe(now, false);
-    assert!(w.s.node_unhealthy && w.s.error && w.s.message == "暂时无法读取核心统计");
-    w.finish_probe(now, true);
-    assert!(!w.s.node_unhealthy && w.s.error && w.s.message == "暂时无法读取核心统计");
+    w.finish_probe(now, NodeHealth::Failed);
+    assert!(w.s.node_unhealthy() && w.s.error && w.s.message == "暂时无法读取核心统计");
+    w.finish_probe(now, NodeHealth::Healthy(2));
+    assert!(!w.s.node_unhealthy() && w.s.error && w.s.message == "暂时无法读取核心统计");
 }
 
 #[test]
@@ -294,7 +340,7 @@ fn a_cancelled_start_cannot_request_elevation_or_reopen_the_tray() {
 }
 
 #[test]
-fn network_invalidation_keeps_the_dns_reload_barrier_until_the_job_finishes() -> Result<()> {
+fn network_change_allows_a_new_probe_but_keeps_the_dns_reload_barrier() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (tx, _) = mpsc::channel();
     let mut worker = Worker::new(
@@ -307,14 +353,37 @@ fn network_invalidation_keeps_the_dns_reload_barrier_until_the_job_finishes() ->
     let (release, wait) = mpsc::channel();
     worker.diagnosis = Some(thread::spawn(move || {
         let _ = wait.recv();
-        Connectivity::default()
+        Connectivity {
+            health: NodeHealth::Healthy(82),
+            https: [Some(105), None],
+            ..Default::default()
+        }
     }));
     worker.s.diagnosing = true;
+    assert!(!worker.can_start_probe());
     assert!(worker.ensure_diagnosis_idle().is_err());
-    worker.clear_probes();
+
+    let now = Instant::now();
+    worker.network_changed(now, "new network".into());
+    assert_eq!(worker.next_probe, now);
+    assert!(worker.can_start_probe());
+    worker.probe = Some(thread::spawn(|| NodeHealth::Reconnected(31)));
+    assert!(!worker.can_start_probe());
+    let health = worker.probe.take().unwrap().join().unwrap();
+    worker.finish_probe(now, health);
+    worker.s.exit_delay = "new measurement".into();
     assert!(worker.ensure_diagnosis_idle().is_err());
+
     release.send(())?;
-    worker.diagnosis.take().unwrap().join().unwrap();
+    let deadline = Instant::now() + SECOND;
+    while worker.diagnosis.is_some() && Instant::now() < deadline {
+        thread::yield_now();
+        worker.tick(false);
+    }
+    assert!(worker.diagnosis.is_none());
+    assert!(worker.s.connectivity.is_none());
+    assert_eq!(worker.s.node_health, Some(health));
+    assert_eq!(worker.s.exit_delay, "new measurement");
     worker.ensure_diagnosis_idle()
 }
 
@@ -332,6 +401,8 @@ fn replacing_the_server_discards_its_pending_ping_and_probe() {
     w.s.settings.server = Some(parse_link("hy2://test@127.0.0.1").unwrap());
     w.s.node_ping = "old node".into();
     w.s.exit_delay = "old site".into();
+    w.s.node_health = Some(NodeHealth::CurrentOnly);
+    w.probe = Some(thread::spawn(|| NodeHealth::Reconnected(210)));
     w.exit_test = Some(thread::spawn(|| Ok(321)));
     w.ping = Some(thread::spawn(|| "old result".into()));
     let mut next = w.s.settings.clone();
@@ -340,6 +411,7 @@ fn replacing_the_server_discards_its_pending_ping_and_probe() {
     w.tick(false);
     assert!(!w.s.error && w.ping.is_none() && w.s.node_ping.is_empty());
     assert!(w.exit_test.is_none() && w.s.exit_delay.is_empty());
+    assert!(w.probe.is_none() && w.s.node_health.is_none());
 }
 
 #[test]
@@ -993,14 +1065,14 @@ fn resume_rechecks_even_a_successful_cached_transport_before_returning_to_normal
     assert!(w.s.exit_delay.is_empty());
     assert_eq!(w.next_probe, now);
     assert_eq!(w.retries, 0);
-    w.finish_probe(now, true);
+    w.finish_probe(now, NodeHealth::Healthy(2));
     assert_eq!(w.next_probe, now + SECOND * 10);
-    w.finish_probe(now + SECOND * 10, true);
+    w.finish_probe(now + SECOND * 10, NodeHealth::Healthy(3));
     assert_eq!(w.next_probe, now + SECOND * 100);
     w.network_changed(now, "next".into());
-    w.finish_probe(now, false);
+    w.finish_probe(now, NodeHealth::Failed);
     assert_eq!(w.next_probe, now + SECOND * 4);
-    w.finish_probe(now + SECOND * 4, true);
+    w.finish_probe(now + SECOND * 4, NodeHealth::Healthy(3));
     assert_eq!(w.next_probe, now + SECOND * 94);
 }
 

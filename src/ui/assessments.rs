@@ -39,7 +39,7 @@ impl UiState {
             Some("仅在按规则模式下启用")
         } else if !state.connected {
             Some("连接后自动评估")
-        } else if state.node_unhealthy || state.pending_rules() {
+        } else if state.node_unhealthy() || state.pending_rules() {
             Some("等待节点和规则就绪")
         } else if !state.adaptive_active {
             Some("当前网络暂不评估")

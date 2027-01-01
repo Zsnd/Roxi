@@ -11,7 +11,9 @@ enum class Event(val label:String) {
     NETWORK("网络路径变化，重新加载"), DNS("已更新 DNS"), DNS_FAILED("DNS 更新失败，沿用原配置"),
     RULE_OK("规则检查通过"), RULE_FAILED("规则更新失败，已保留原规则"),
     CONFIG("已更新服务器或模式"), MANUAL("已更新手动规则"), PROBES_ON("主动探测已开启"), PROBES_OFF("主动探测已关闭"),
-    HANDSHAKE_FAILED("节点握手失败"), EXIT_FAILED("出口检测失败"), BACKUP("备用站检测通过"), TEST_OK("出口检测通过"),
+    RECONNECTED("原连接失效，已自动切换到新连接"), FRESH_FAILED("新建握手失败，保留当前连接"),
+    CHECK_FAILED("无法读取节点检测结果"), RECOVERED("节点连接恢复"), FRESH_RECOVERED("新建握手恢复"),
+    HANDSHAKE_FAILED("当前连接和新建握手均失败"), EXIT_FAILED("出口检测失败"), BACKUP("备用站检测通过"), TEST_OK("出口检测通过"),
     DNS_TEST_FAILED("代理 DNS 检测失败"), FLOW_FAILED("有连接未成功"), IPV6_TIMEOUT("IPv6 直连超时")
 }
 data class TimelineItem(val elapsedMs:Long,val event:Event){
@@ -38,7 +40,57 @@ internal fun UiState.timelineReport(now:Long)=buildString {
 }
 
 data class Diagnosis(val network:String="—",val ping:String="—",val handshake:String="—",
-                     val dns:String="—",val primary:String="—",val backup:String="—")
+                     val dns:String="—",val primary:String="—",val backup:String="—",val session:String="—")
+
+// A successful fresh probe alone does not mean the running tunnel adopted it.
+internal class Hy2Health(reply:JSONObject) {
+    private val current=reply.get("current") as Boolean
+    val fresh=reply.get("fresh") as Boolean
+    val reconnected=reply.get("reconnected") as Boolean
+    private val freshMs=when(val duration=reply.get("fresh_ms")){
+        is Int->duration.toLong()
+        is Long->duration
+        else->error("Invalid handshake duration")
+    }
+    init {
+        require(reconnected==(!current && fresh))
+        require(freshMs>=0)
+    }
+    val usable=current || reconnected
+    val session=when {
+        reconnected->"已自动重连"
+        current->"可用"
+        else->"失败"
+    }
+    val handshake=if(fresh)"${freshMs.coerceAtLeast(1)} ms" else "失败"
+    fun event(previous:NodeHealth):Event?=when {
+        reconnected->Event.RECONNECTED
+        !usable->Event.HANDSHAKE_FAILED
+        !fresh->if(previous==NodeHealth.CURRENT_ONLY)null else Event.FRESH_FAILED
+        previous==NodeHealth.CURRENT_ONLY->Event.FRESH_RECOVERED
+        previous==NodeHealth.UNREACHABLE->Event.RECOVERED
+        else->null
+    }
+}
+
+// The exit test may be cancelled after the health result has been published.
+internal fun Hy2Health?.retainedExitDelay(previous:String)=
+    if(this!=null && usable && !reconnected)previous else "—"
+
+internal fun Hy2Health?.exitResult(primary:String?,backup:String)=when {
+    this==null->"未检测"
+    !usable->"未连接"
+    primary!=null->primary
+    backup=="未检测"->"失败"
+    else->backup
+}
+
+internal fun Hy2Health?.testError()=when {
+    this==null->Event.CHECK_FAILED.label
+    !usable->"节点连接失败，请检查网络或配置"
+    else->null
+}
+
 data class Preview(val input:String,val candidates:List<String>,val proxy:Boolean,val adaptive:Boolean)
 
 internal fun UiState.withFreshDns()=copy(

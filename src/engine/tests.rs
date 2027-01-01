@@ -30,6 +30,25 @@ impl Core {
 }
 
 #[test]
+fn health_reply_requires_a_confirmed_handoff() -> Result<()> {
+    for (current, fresh, reconnected, expected) in [
+        (true, true, false, NodeHealth::Healthy(37)),
+        (true, false, false, NodeHealth::CurrentOnly),
+        (false, true, true, NodeHealth::Reconnected(37)),
+        (false, false, false, NodeHealth::Failed),
+        (false, true, false, NodeHealth::Unavailable),
+        (false, false, true, NodeHealth::Unavailable),
+    ] {
+        let reply = serde_json::from_value::<HealthReply>(json!({
+            "current":current, "fresh":fresh, "reconnected":reconnected, "fresh_ms":37
+        }))?;
+        assert_eq!(reply.outcome(), expected);
+    }
+    assert!(serde_json::from_value::<HealthReply>(json!({"current":true})).is_err());
+    Ok(())
+}
+
+#[test]
 fn direct_ipv4_only_retries_until_acknowledged_and_skips_redundant_updates() {
     let mut stack = DirectIpStack::default();
     let mut sent = Vec::new();
@@ -913,9 +932,17 @@ fn authenticated_hy2_loopback() -> Result<()> {
     // Node authentication has no URL or destination. It must succeed before
     // any TCP test listener exists, and create no user connection or bytes.
     core.check_node()?;
+    assert!(matches!(
+        core.prepare_health_check()?(),
+        NodeHealth::Healthy(_)
+    ));
     core.reload(&s)?;
     core.check_node()?;
     core.check_node()?;
+    assert!(matches!(
+        core.prepare_health_check()?(),
+        NodeHealth::Healthy(_)
+    ));
     check_exit_delay(&core)?;
     let (up, down, rows) = core.stats()?;
     assert_eq!((up.total, down.total, rows.len()), (0, 0, 0));
@@ -923,6 +950,10 @@ fn authenticated_hy2_loopback() -> Result<()> {
     s.server.as_mut().unwrap().password = "wrong".into();
     core.reload(&s)?;
     assert!(core.check_node().is_err());
+    assert_eq!(core.prepare_health_check()?(), NodeHealth::Failed);
+    let failed = core.prepare_diagnosis(NodeHealth::Failed)();
+    assert_eq!(failed.health, NodeHealth::Failed);
+    assert!(failed.dns.is_none() && failed.https == [None, None]);
     Ok(())
 }
 

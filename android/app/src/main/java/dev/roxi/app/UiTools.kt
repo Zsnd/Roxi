@@ -58,7 +58,7 @@ internal fun DiagnosticsPage(state: UiState, send: (Cmd) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Column(Modifier.panel().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Preference("主动探测", "关闭后暂停自动测速与自适应分流，仍可手动诊断。",
+                Preference("主动探测", "关闭后暂停自动检查节点、测速和自适应分流，仍可手动诊断。",
                     state.probes, !state.switching) { send(Cmd.Probes(it)) }
                 HorizontalDivider(color = palette.outlineVariant)
                 Preference("自动恢复 VPN", "系统回收进程、重启或升级后，尝试恢复先前开启的 VPN。手动停止或撤销授权后不恢复。",
@@ -74,15 +74,16 @@ internal fun DiagnosticsPage(state: UiState, send: (Cmd) -> Unit) {
                         Text(if (state.testing) "检测中" else "手动诊断")
                     }
                 }
-                listOf("当前网络" to test.network, "节点 ICMP" to test.ping, "HY2 握手" to test.handshake,
+                listOf("当前网络" to test.network, "节点 ICMP" to test.ping,
+                    "HY2 当前连接" to test.session, "HY2 新建握手" to test.handshake,
                     "代理 DNS" to test.dns, "Google 出口" to test.primary, "Cloudflare 备用站" to test.backup
                 ).forEach { (name, result) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(name, Modifier.weight(1f), fontSize = 14.sp)
-                        Text(result, fontSize = 14.sp, color = if (result == "失败") palette.error else palette.primary)
+                        Text(result, fontSize = 14.sp, color = if (result.endsWith("失败")) palette.error else palette.primary)
                     }
                 }
-                Note("手动诊断会探测节点，通过代理检查出口。主站失败时再试备用站。仅在开启 VPN 且非全部直连时检查代理 DNS。")
+                Note("当前连接失效且新建握手成功时，Roxi 会自动重连。手动诊断还会检查出口，主站失败时再试备用站。仅在开启 VPN 且非全部直连时检查代理 DNS。")
             }
         }
         item {
